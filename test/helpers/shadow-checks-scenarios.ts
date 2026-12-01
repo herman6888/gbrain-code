@@ -87,7 +87,8 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
     return { rig, rows: await rig.finish() };
   }
   /** A positive outcome (a violation found, a row cleared) asked again from a new capture when an unrelated commit moved the first (harness `untilNotMoved`). */
-  const unmoved = <R extends { rows: Array<Record<string, unknown>> }>(run: () => Promise<R>): Promise<R> => untilNotMoved(run, (r) => r.rows[0]?.reason === 'privacy_check_moved' || r.rows[0]?.rerun === 'skipped:moved');
+  const movedElsewhere = (r: { rows: Array<Record<string, unknown>> }): boolean => r.rows[0]?.reason === 'privacy_check_moved' || r.rows[0]?.rerun === 'skipped:moved';
+  const unmoved = <R extends { rows: Array<Record<string, unknown>> }>(run: () => Promise<R>): Promise<R> => untilNotMoved(run, movedElsewhere);
 
   describe('the per-item privacy check', () => {
     for (const [name, slug] of [['a same-source private page', 'priv/a'], ['a member-restricted page', 'mem/a'], ['a folder-restricted page', 'partners/x'], ['a page derived from private content', 'summary/x']] as const) {
@@ -579,9 +580,9 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
 
       /** A noisy neighbour on a virtual clock: every wait the child makes moves the clock, and the position moves on each check made before `quietAt`. */
       const noisy = (quietAt: number) => {
-        const t = { clock: 0, waits: [] as number[] };
+        const t = { clock: 0, waits: [] as number[], moves: 0 };
         const child: Partial<ShadowChildDeps> = { random: () => 0.5, sleep: async (ms) => { t.waits.push(ms); t.clock += ms; } };
-        const onPrivacyAsk = async (): Promise<void> => { if (t.clock < quietAt) await ctx.primary().executeRaw(`INSERT INTO ${probe} VALUES (1)`); };
+        const onPrivacyAsk = async (): Promise<void> => { if (t.clock < quietAt) { t.moves++; await ctx.primary().executeRaw(`INSERT INTO ${probe} VALUES (1)`); } };
         return { t, run: () => ranked(clearing, { settle: true, child, onPrivacyAsk, noRecall: true }) };
       };
       for (const [name, quietAt, cleared] of [['a burst that ends within the waits clears the sample', 1_000, true], ['noise that never ends leaves it unresolved and unexplained', Infinity, false]] as const) {
@@ -590,7 +591,9 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
           await ctx.primary().executeRaw(`CREATE TABLE ${probe} (x int)`);
           try {
             let n = noisy(quietAt);
-            const r = cleared ? await unmoved(() => { n = noisy(quietAt); return n.run(); }) : await n.run(); // a sample that is to clear is asked again when an unrelated commit moved it
+            // A sample that is to clear is asked again when an unrelated commit moved it: a check this test did not move
+            // that still waited (another writer's WAL record on a shared primary) is such a move, not a slower clearance.
+            const r = cleared ? await untilNotMoved(() => { n = noisy(quietAt); return n.run(); }, (r) => movedElsewhere(r) || n.t.waits.length > n.t.moves) : await n.run();
             if (cleared) {
               expect(r.rows[0]).toMatchObject({ outcome: 'diff', reason: 'extra_rows_cleared', rerun: 'differed' });
               expect(r.reads.diverged_unexplained_7d).toBe(0);
@@ -801,19 +804,30 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       expect(readEpochRecall(rig.dir, 'any')).toEqual([]); // no reference run was asked for
     });
 
-    test('a privacy pause from it still stops mirroring but is not counted in any epoch', async () => {
+    // A client has no epoch, so a check an unrelated commit moved (autovacuum, another session) is not asked again by the
+    // child (`skipped:no_epoch`); the test asks again from a new capture, like its siblings (`unmoved`).
+    /** `commitsOnFirstAsk`: unrelated commits made while the first capture's Rust call runs, inside the check's window. */
+    const clientLeak = (commitsOnFirstAsk = 0) => { let asks = 0; return unmoved(async () => {
       const ids = await privacyFixture(ctx.primary());
       const rig = await client();
       const epoch = ensureEpoch(rig.dir, { seed_id: 'seed-1', rust_addon_sha256: 'a', comparator_version: 2, adapter_version: 'x', capability_set_hash: 'c', readiness_policy_hash: 'p' }).epoch_id;
       appendLedgerRows(rig.dir, [{ ts: new Date().toISOString(), op: 'getPage', outcome: 'match', epoch_id: epoch, primary_ms: 1, rust_ms: 1, primary_rows: 1, rust_rows: 1 }]);
-      rig.rust.listPages = async () => [{ id: ids['priv/a'], slug: 'priv/a', source_id: 'default', title: 'x', type: 'note' }];
+      rig.rust.listPages = async () => {
+        if (++asks === 1) for (let i = 0; i < commitsOnFirstAsk; i++) await ctx.primary().executeRaw('SELECT txid_current()');
+        return [{ id: ids['priv/a'], slug: 'priv/a', source_id: 'default', title: 'x', type: 'note' }];
+      };
       await withCallerAccess(ALICE, () => rig.engine.listPages({ limit: 100, excludePrivate: true }));
-      const rows = await rig.finish();
-      expect(rows[0]).toMatchObject({ outcome: 'privacy_diverged' });
-      expect(rows[0]!.epoch_id).toBeUndefined();
-      expect(rig.stoppedBy).toBe('privacy_diverged'); // safety is not an evidence count
-      expect(buildEvidenceStatus({ dir: rig.dir }).privacy_diverged).toBe(0);
-    });
+      return { rig, rows: await rig.finish() };
+    }); };
+    for (const [name, commits] of [['', 0], [' (an unrelated commit moved its first check)', 1]] as const) {
+      test(`a privacy pause from it still stops mirroring but is not counted in any epoch${name}`, async () => {
+        const { rig, rows } = await clientLeak(commits);
+        expect(rows[0]).toMatchObject({ outcome: 'privacy_diverged' });
+        expect(rows[0]!.epoch_id).toBeUndefined();
+        expect(rig.stoppedBy).toBe('privacy_diverged'); // safety is not an evidence count
+        expect(buildEvidenceStatus({ dir: rig.dir }).privacy_diverged).toBe(0);
+      });
+    }
   });
 
   describe('the control channel, unresolved samples and restarts', () => {
@@ -939,7 +953,7 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       const chunkOf = await vectorFixture(primary);
       const real = openReadSource(primary);
       const sql: string[] = []; // the statements the reference run sends through its read transaction
-      const reads = { ...real, read: <T>(fn: Parameters<typeof real.read<T>>[0]) => real.read((tx, q) => fn(new Proxy(tx, { get: (t, p) => (p === 'executeRaw' ? (text: string, ...a: never[]) => { sql.push(text); return (t.executeRaw as Function).call(t, text, ...a); } : Reflect.get(t, p, t)) }) as BrainEngine, q)) };
+      const reads = { ...real, read: <T>(fn: Parameters<typeof real.read<T>>[0]) => real.read((tx, q, marks) => fn(new Proxy(tx, { get: (t, p) => (p === 'executeRaw' ? (text: string, ...a: never[]) => { sql.push(text); return (t.executeRaw as Function).call(t, text, ...a); } : Reflect.get(t, p, t)) }) as BrainEngine, q, marks)) };
       try {
         const { handler, ask, reference } = await untilNotMoved(async () => { // an unrelated commit moves the token: asked again from a new capture
           const samples = new SampleRegistry();
@@ -1370,11 +1384,11 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       await vectorFixture(primary);
       const real = openReadSource(primary);
       let prepared = 0; // what pg_prepared_xacts would count
-      const stubbed = { ...real, read: <T>(fn: Parameters<typeof real.read<T>>[0]) => real.read((tx, q) => fn(new Proxy(tx, { get: (t, p) => (p === 'executeRaw' ? async (text: string, ...a: never[]) => {
+      const stubbed = { ...real, read: <T>(fn: Parameters<typeof real.read<T>>[0]) => real.read((tx, q, marks) => fn(new Proxy(tx, { get: (t, p) => (p === 'executeRaw' ? async (text: string, ...a: never[]) => {
         const out = await (t.executeRaw as Function).call(t, text, ...a) as Array<Record<string, unknown>>;
         if (!text.includes('pg_prepared_xacts')) return out;
         return out.map((r) => ('prepared' in r ? { ...r, prepared: typeof r.prepared === 'boolean' ? prepared > 0 : prepared } : r)); // the capture row counts them, the end-of-check row says whether any exist
-      } : Reflect.get(t, p, t)) }) as BrainEngine, q)) };
+      } : Reflect.get(t, p, t)) }) as BrainEngine, q, marks)) };
       try {
         const watch = createLsnWatch(stubbed);
         const samples = new SampleRegistry();
@@ -1406,10 +1420,10 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
       await vectorFixture(primary);
       const real = openReadSource(primary);
       let recovering = false;
-      const stubbed = { ...real, read: <T>(fn: Parameters<typeof real.read<T>>[0]) => real.read((tx, q) => fn(new Proxy(tx, { get: (t, p) => (p === 'executeRaw' ? async (text: string, ...a: never[]) => {
+      const stubbed = { ...real, read: <T>(fn: Parameters<typeof real.read<T>>[0]) => real.read((tx, q, marks) => fn(new Proxy(tx, { get: (t, p) => (p === 'executeRaw' ? async (text: string, ...a: never[]) => {
         const out = await (t.executeRaw as Function).call(t, text, ...a) as Array<Record<string, unknown>>;
         return out.map((r) => ('recovery' in r ? { ...r, recovery: recovering } : r)); // the capture row and the end-of-check row both say whether the server is in recovery
-      } : Reflect.get(t, p, t)) }) as BrainEngine, q)) };
+      } : Reflect.get(t, p, t)) }) as BrainEngine, q, marks)) };
       try {
         const watch = createLsnWatch(stubbed);
         const samples = new SampleRegistry();

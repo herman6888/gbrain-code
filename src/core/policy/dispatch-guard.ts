@@ -17,7 +17,7 @@ import type { Action } from '../agent-output.ts';
 import { readBrainRef } from '../brain-ref.ts';
 import { actorFor, ledgerReader, usageLookup, withReservationLock } from '../ledger/store.ts';
 import { budgetExhausted, callerScopes, checkPolicy, type PolicyCheckAnswer } from './check.ts';
-import { enforcementMode } from './enforcement.ts';
+import { readEnforcement } from './enforcement.ts';
 import { POLICY_EFFECTS } from './effects.ts';
 import type { PolicyQuery } from './evaluate.ts';
 import { APPROVAL_VALID_MS, claimApproval, createApprovalRequest, describeEffect, paramsDigest, type ApprovalBinding, type ApprovalRecord } from './approvals.ts';
@@ -49,20 +49,22 @@ export function executionPrincipal(ctx: Pick<OperationContext, 'auth' | 'transpo
  * Returns the pages a claimed purge approval covers when the caller passed `targets` (the purge's current set), else null:
  * no restriction.
  */
-export async function guardPolicyEffect(ctx: OperationContext, op: string, params: Record<string, unknown>, remote: boolean, now = new Date(), targets?: readonly string[]): Promise<string[] | null> {
+export async function guardPolicyEffect(ctx: OperationContext, op: string, params: Record<string, unknown>, remote: boolean, now = new Date(), targets?: readonly string[],
+  onClaim?: (claim: { approval_id: string; claimed_at: string }) => void): Promise<string[] | null> {
   const effect = POLICY_EFFECTS[op]?.effectOf(params, remote);
   if (!effect) return null;
-  const mode = await enforcementMode(ctx.engine);
-  if (mode !== 'enforced') return null;
+  const enforcement = await readEnforcement(ctx.engine);
+  if (enforcement.mode !== 'enforced') return null;
   const binding: ApprovalBinding = { brain: await readBrainRef(ctx.engine), op, principal: executionPrincipal(ctx, remote), effect,
     params_digest: paramsDigest(params), request_id: typeof params.request_id === 'string' ? params.request_id : null, ...(targets ? { targets: [...targets].sort() } : {}) };
   return withReservationLock(ctx.engine, async () => {
-    const answer = await checkPolicy(ctx.engine, effect, callerScopes(remote), { usage: usageLookup(ctx.engine, ledgerReader(remote, ctx), now), mode, now });
+    const answer = await checkPolicy(ctx.engine, effect, callerScopes(remote), { usage: usageLookup(ctx.engine, ledgerReader(remote, ctx), now), enforcement, now });
     if (answer.exhausted) throw budgetExhausted(op, answer.exhausted);
     if (answer.decision === 'deny') throw policyDenied(op, effect, answer);
     if (!answer.requires_approval) return null;
     if (typeof params.approval_id === 'string' && params.approval_id) {
       const claim = await claimApproval(ctx.engine, params.approval_id, binding, now);
+      if (claim.claimed_at) onClaim?.({ approval_id: params.approval_id, claimed_at: claim.claimed_at });
       return targets ? claim.targets ?? [] : null;
     }
     throw approvalRequired(op, await createApprovalRequest(ctx.engine, binding, now), answer);

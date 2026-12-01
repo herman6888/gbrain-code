@@ -86,7 +86,7 @@ function agentPurge(engine: BrainEngine, params: Record<string, unknown>): Promi
 }
 
 async function approvalCount(engine: BrainEngine): Promise<number> {
-  return Number((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM config WHERE key LIKE 'policy.approval.%'"))[0]!.n);
+  return Number((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM config WHERE key LIKE 'policy.approval.%' AND key NOT LIKE 'policy.approval.by.%'"))[0]!.n);
 }
 
 async function setRules(engine: BrainEngine, rules: PolicyRule[]): Promise<void> {
@@ -202,13 +202,14 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
     } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
   });
 
-  test('only the owner sets the mode; an agent, a plain config write and a forged value all leave it advisory', async () => {
+  test('only the owner sets the mode; an agent and a plain config write leave it advisory, and a forged value fails closed as unverified', async () => {
     expect(code(await caught(() => setEnforcement(engine, 'enforced', { probe: agentProbe })))).toBe('policy_confirm_required');
     await expect(engine.setConfig('policy.enforcement', JSON.stringify({ mode: 'enforced' }))).rejects.toThrow();
     expect(await enforcementMode(engine)).toBe('advisory');
     const forged = { method: 'terminal', at: new Date().toISOString(), digest: 'f'.repeat(64), by: 'agent' };
     await withReservedConfigWrite(() => engine.setConfig('policy.enforcement', JSON.stringify({ mode: 'enforced', proof: forged })));
-    expect(await enforcementMode(engine)).toBe('advisory');
+    expect(await enforcementMode(engine)).toBe('enforced');
+    expect((await describePolicy(engine, ['owner'])).enforcement_unverified?.code).toBe('policy_upgrade_reapproval');
     expect((await setEnforcement(engine, 'enforced', { proof: d => ownerSessionProof(d, 'owner-session') })).mode).toBe('enforced');
     expect(await enforcementMode(engine)).toBe('enforced');
     await setEnforcement(engine, 'advisory', { probe: owner });
@@ -506,9 +507,12 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
     expect(code(await caught(() => withCallerAccess(CAROL, () => getLedgerAction(remote, { action_id: open.action_id }))))).toBe('ledger_action_not_found');
   });
 
-  test('an engine without raw SQL (the Rust engine): whoami shared is null and a member reads only actions labelled for it, never a raw SQL error', async () => {
+  test('an engine without raw SQL or the shared read: whoami shared is null and a member reads only actions labelled for it, never a raw SQL error', async () => {
+    // The Rust engine answers whoami's shared read (hasNonOwnerAccessHolder) from its store; an engine that refuses it
+    // still reports null, never "not shared".
     const noRawSql = new Proxy(engine, { get(target, prop, receiver) {
       if (prop === 'executeRaw' || prop === 'executeRawDirect') return async () => { throw capabilityMissing('raw_sql', String(prop)); };
+      if (prop === 'hasNonOwnerAccessHolder') return async () => { throw capabilityMissing('access_control', String(prop)); };
       const value = Reflect.get(target, prop, receiver);
       return typeof value === 'function' ? value.bind(target) : value;
     } }) as BrainEngine;

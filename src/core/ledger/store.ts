@@ -11,7 +11,9 @@
  * with the reservation's action_id settles it, and a hold that outlives HOLD_TTL_MS counts toward
  * nothing and is listed in the digest as unconfirmed.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
+import { withReservedConfigWrite } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
@@ -144,6 +146,50 @@ export interface ScanResult { rows: StoredAction[]; partial: boolean; scanned: n
  * the Rust engine serves listPages without omitBodies and the ledger must read the same on every engine.
  */
 export async function scanActions(engine: BrainEngine, reader: LedgerReader, since: Date, until: Date, max = LEDGER_SCAN_MAX, liveHoldsAt?: Date): Promise<ScanResult> {
+  const walked = await scanBySlug(engine, reader, since, until, max, liveHoldsAt);
+  if (!liveHoldsAt || walked.partial) return walked;
+  const seen = new Set(walked.rows.map(r => r.slug));
+  const indexed = await openDispatchedHolds(engine, reader, liveHoldsAt, max);
+  if (!indexed) return { rows: walked.rows, partial: true, scanned: walked.scanned };
+  const open = indexed.filter(r => !seen.has(r.slug));
+  const scanned = walked.scanned + open.length;
+  return scanned > max ? { rows: walked.rows, partial: true, scanned } : { rows: [...walked.rows, ...open], partial: false, scanned };
+}
+
+/**
+ * Open dispatched holds (R2-G): one reserved config key per hold that was let through and not settled yet, so a budget
+ * read finds it however long ago it was made (the slug walk above reaches back only HOLD_TTL_MS before the window).
+ */
+const DISPATCHED_PREFIX = 'ledger.dispatched.';
+const dispatchedKey = (slug: string) => DISPATCHED_PREFIX + createHash('sha256').update(slug).digest('hex').slice(0, 32);
+
+/** null: the index holds more keys than a scan may read, so the budget reads as partial (it asks) instead of reading them all. */
+async function openDispatchedHolds(engine: BrainEngine, reader: LedgerReader, at: Date, max: number): Promise<StoredAction[] | null> {
+  const keys = await engine.listConfigKeys(DISPATCHED_PREFIX);
+  if (keys.length > max) return null;
+  const slugs = (await Promise.all(keys.map(k => engine.getConfig(k)))).filter((s): s is string => isActionSlug(s));
+  const pages = (await Promise.all(slugs.map(slug => withoutCallerAccess(() => engine.getPage(slug, { sourceId: ACTION_SOURCE }))))).filter(p => !!p && p.type === AGENT_ACTION_TYPE);
+  const visible = await readableSlugs(engine, reader, pages.map(p => ({ slug: p!.slug, frontmatter: p!.frontmatter })));
+  return pages.flatMap(p => {
+    const checked = visible.has(p!.slug) ? validateActionFrontmatter(p!.frontmatter ?? {}, { read: true }) : null;
+    return checked?.ok && holdLive(checked.record, at) ? [{ slug: p!.slug, record: checked.record }] : [];
+  });
+}
+
+/**
+ * Drop index keys whose action is settled (its page shows no unsettled dispatched hold), so the index holds only open
+ * holds. A key whose page has not landed yet is kept: its write may still commit. Runs under the reservation lock.
+ */
+async function pruneDispatchedIndex(engine: BrainEngine): Promise<void> {
+  for (const key of await engine.listConfigKeys(DISPATCHED_PREFIX)) {
+    const slug = await engine.getConfig(key);
+    const stored = isActionSlug(slug) ? await readStored(engine, slug!) : null;
+    if (isActionSlug(slug) && (!stored || (stored.record.hold?.dispatched_at && (stored.record.action.status === 'proposed' || stored.record.action.status === 'approved')))) continue;
+    await withReservedConfigWrite(() => engine.unsetConfig(key), [DISPATCHED_PREFIX]);
+  }
+}
+
+async function scanBySlug(engine: BrainEngine, reader: LedgerReader, since: Date, until: Date, max: number, liveHoldsAt?: Date): Promise<ScanResult> {
   const rows: StoredAction[] = [];
   if (reader.kind === 'none') return { rows, partial: false, scanned: 0 };
   const from = new Date(since.getTime() - HOLD_TTL_MS);
@@ -232,6 +278,8 @@ export interface LogActionInput {
   supersedes?: string;
   action_id?: string;
   request_id?: string;
+  /** R2-P: the harness tool call this records; the policy hook's record for it (request_id hook:<id>) is superseded, and its hold cancelled. */
+  tool_use_id?: string;
   /** Label the new entry readable_by the owner member only (GSKI-1); ledger.owner_only does it for every owner entry. */
   owner_only?: boolean;
 }
@@ -281,6 +329,52 @@ async function writeAction(ctx: OperationContext, slug: string, fm: Record<strin
   } catch (error) {
     throw error instanceof OperationError && error.code === 'write_pending' ? stillWriting(callerRequestId) : error;
   }
+}
+
+/**
+ * The request ids gbrain's policy hook writes under (hook:<tool_use_id>, hook-late:, hook-settle:, hook-superseded:). Only
+ * the hook (withHookWrite) may use them, so a caller cannot pre-write or shadow the hook's record of a tool call.
+ */
+const HOOK_REQUEST_RE = /^hook(-[a-z]+)?:/i;
+const hookWrites = new AsyncLocalStorage<true>();
+export function withHookWrite<T>(fn: () => Promise<T>): Promise<T> {
+  return hookWrites.run(true, fn);
+}
+function assertRequestIdAllowed(requestId: string | undefined): void {
+  if (requestId && HOOK_REQUEST_RE.test(requestId) && !hookWrites.getStore()) throw invalid('request_id', 'request_id values that start with hook are written only by gbrain\'s policy hook; pass a UUID of your own');
+}
+
+/**
+ * The policy hook's own record of one tool call (policy/hook-serve.ts writes it as the local owner, request_id hook:<id>):
+ * the late record a post wrote after the hold expired (hook-late:<id>) when there is one, since it is the one that counts.
+ */
+async function hookRecordFor(ctx: OperationContext, toolUseId: string): Promise<{ slug: string; stored: NonNullable<Awaited<ReturnType<typeof readStored>>> } | null> {
+  for (const id of ['hook-late:' + toolUseId, 'hook:' + toolUseId]) {
+    // A hook write still pending or one that failed links nothing: the agent's record stands alone.
+    const slug = await priorWrite(ctx, writeRequestId(actorFor(false), id), id).catch(() => null);
+    const stored = slug ? await readStored(ctx.engine, slug) : null;
+    if (slug && stored) return { slug, stored };
+  }
+  return null;
+}
+
+/**
+ * The amount a done record replacing `slug` must at least carry when the supersedes chain from `slug` reaches a record
+ * gbrain's policy hook wrote (request_id hook:*): the first amount on the chain, a live hold or a done spend. null when
+ * the chain reaches no hook record within a few steps.
+ */
+async function hookFloor(engine: BrainEngine, slug: string): Promise<{ hook: { slug: string; stored: NonNullable<Awaited<ReturnType<typeof readStored>>> }; amount?: { amount: number; currency: string }; counterparty?: string } | null> {
+  let amount: { amount: number; currency: string } | undefined;
+  for (let at: string | undefined = slug, step = 0; at && step < 8; step++) {
+    const stored = await readStored(engine, at);
+    if (!stored) return null;
+    const r = stored.record;
+    if (!amount && r.hold && (r.action.status === 'proposed' || r.action.status === 'approved')) amount = { amount: r.hold.amount, currency: r.hold.currency };
+    else if (!amount && r.action.status === 'done' && r.money?.spent !== undefined) amount = { amount: r.money.spent, currency: r.money.currency };
+    if (r.request_id && /^hook(-late)?:/.test(r.request_id)) return { hook: { slug: at, stored }, ...(amount ? { amount } : {}), ...(r.action.counterparty ? { counterparty: r.action.counterparty } : {}) };
+    at = r.supersedes;
+  }
+  return null;
 }
 
 /** One fingerprint per call, request_id aside, so a retry that changed anything is told apart from a replay. */
@@ -343,6 +437,7 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
   assertLedgerWriteGrant(ctx, remote);
   const actor = actorFor(remote);
   const reader = ledgerReader(remote, ctx);
+  assertRequestIdAllowed(input.request_id);
   const requestId = input.request_id ?? randomUUID();
   const wid = writeRequestId(actor, requestId);
   const hash = requestHash('log_action', input);
@@ -356,13 +451,31 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
     const first = stored?.record.request_id === requestId ? creatorHash(stored.record) : undefined;
     const latest = stored?.record.last_request?.id === requestId ? stored.record.last_request.hash : undefined;
     if ((first ?? latest) !== undefined && (first ?? latest) !== hash) throw replayConflict(requestId, replay);
+    // A settle whose page write was still pending answered write_pending before it could clear the open-hold index; the
+    // retry that finds the committed write clears it now.
+    if (stored && !(stored.record.hold?.dispatched_at && (stored.record.action.status === 'proposed' || stored.record.action.status === 'approved'))
+      && await ctx.engine.getConfig(dispatchedKey(replay)) !== null) await withReservedConfigWrite(() => ctx.engine.unsetConfig(dispatchedKey(replay)), [DISPATCHED_PREFIX]);
     if (stored) return { action_id: replay, status: stored.record.action.status, claim_basis: stored.record.claim_basis, evidence: (stored.record.evidence ?? []).map(e => ({ ref: e.ref, resolved: stored.record.claim_basis === 'evidenced' })), replayed: true };
   }
   const existing = input.action_id ? await readStored(ctx.engine, input.action_id) : null;
   if (input.action_id && (!existing || !await readableOne(ctx.engine, reader, { slug: input.action_id, frontmatter: existing.frontmatter }) || (reader.kind !== 'brain' && existing.record.action.actor !== actor))) {
     throw opError('action_not_found', `No action ${input.action_id} that you logged was found, so nothing was changed.`, 'Pass the action_id log_action or policy_reserve returned, or log a new action without action_id.');
   }
+  const hook = input.tool_use_id && !input.action_id ? await hookRecordFor(ctx, input.tool_use_id) : null;
+  const linked = hook && !input.supersedes && await readableOne(ctx.engine, reader, { slug: hook.slug, frontmatter: hook.stored.frontmatter }) && (reader.kind === 'brain' || hook.stored.record.action.actor === actor);
+  if (linked) input = { ...input, supersedes: hook.slug };
   const prior = existing?.record;
+  // The hook took its amount from the tool input, so a done record that replaces a hook-recorded call, directly or
+  // through records that replaced it, never counts less than the hook did, whether it arrives before or after post.
+  const replaces = input.supersedes ?? prior?.supersedes;
+  const floor = replaces && (input.status ?? 'done') === 'done' ? await hookFloor(ctx.engine, replaces) : null;
+  const ownSpent = input.spent ?? (input.currency === undefined ? prior?.money?.spent : undefined);
+  const ownCurrency = (input.currency ?? (input.spent === undefined ? prior?.money?.currency : undefined))?.toUpperCase();
+  if (floor?.amount && !(ownSpent !== undefined && ownCurrency === floor.amount.currency && ownSpent >= floor.amount.amount)) {
+    input = { ...input, spent: floor.amount.amount, currency: floor.amount.currency, estimated: true };
+  }
+  // The merchant the hook read from the tool input stays, so the record keeps counting against that merchant's cap.
+  if (floor?.counterparty && (input.counterparty ?? prior?.action.counterparty)?.trim().toLowerCase() !== floor.counterparty.trim().toLowerCase()) input = { ...input, counterparty: floor.counterparty };
   const status = input.status ?? 'done';
   if (prior) {
     if (input.verb !== prior.action.verb) throw invalid('verb', `${input.action_id} is a ${prior.action.verb} action, not ${input.verb}`);
@@ -384,7 +497,8 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
     throw opError('money_unevidenced', 'An amount was logged with no evidence gbrain could read and without estimated: true, so nothing was logged.',
       'Add evidence (the slug of a page that shows the amount, such as the saved receipt) or pass estimated: true.', { detail: checks.map(c => c.ref).join(', ') || 'no evidence' });
   }
-  const at = prior?.hold && status === 'done' ? now.toISOString() : prior ? prior.action.at : input.at ?? now.toISOString();
+  // A settled dispatched hold keeps the time it was let through, so the spend stays in the window it happened in.
+  const at = prior?.hold && status === 'done' ? prior.hold.dispatched_at ?? now.toISOString() : prior ? prior.action.at : input.at ?? now.toISOString();
   const summary = (input.summary ?? prior?.action.summary ?? '').trim();
   if (!summary) throw invalid('summary', 'summary is required');
   if (summary.length > MAX_SUMMARY) throw invalid('summary', `summary is at most ${MAX_SUMMARY} characters`);
@@ -422,12 +536,22 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
   }
   const slug = input.action_id ?? actionSlug(new Date(at), actor, requestId);
   await writeAction(ctx, slug, fm, summary, requestId, wid, existing?.revision);
+  if (prior?.hold?.dispatched_at && !keepHold) await withReservedConfigWrite(() => ctx.engine.unsetConfig(dispatchedKey(slug)), [DISPATCHED_PREFIX]);
+  // The hook's hold for the same tool call stops counting: the agent's record now carries the spend (R2-P).
+  const hookRec = floor?.hook.stored.record;
+  if (hookRec && status === 'done' && (hookRec.action.status === 'proposed' || hookRec.action.status === 'approved')) {
+    await withHookWrite(() => logAction(trustedCtx(ctx), { verb: hookRec.action.verb, action_id: floor!.hook.slug, status: 'cancelled', request_id: 'hook-superseded:' + hookRec.request_id!.replace(HOOK_REQUEST_RE, '') }, now));
+  }
   return { action_id: slug, status, claim_basis: claim, evidence: checks, replayed: false, ...(prior?.hold && !keepHold ? { settled_hold: true } : {}) };
 }
 
-export interface ReserveInput { verb: AgentVerb; amount: PolicyLimit; merchant?: string; to?: RecipientClass; summary: string; counterparty?: string; harness?: string; purpose?: SpendPurpose; request_id?: string; owner_only?: boolean }
+/**
+ * dispatch: the action runs right after this answer (a harness hook letting a call through), so the hold counts until
+ * settled (R2-G). hold_ms: a shorter hold (the policy hook holds an asked spend only while the harness prompt can be answered).
+ */
+export interface ReserveInput { verb: AgentVerb; amount: PolicyLimit; merchant?: string; to?: RecipientClass; summary: string; counterparty?: string; harness?: string; purpose?: SpendPurpose; request_id?: string; owner_only?: boolean; dispatch?: boolean; hold_ms?: number }
 
-export interface ReserveResult extends PolicyCheckAnswer { reservation: { action_id: string; amount: string; expires_at: string } | null; replayed?: boolean }
+export interface ReserveResult extends PolicyCheckAnswer { reservation: { action_id: string; amount: string; expires_at: string; dispatched_at?: string } | null; replayed?: boolean }
 
 const reserveChains = new WeakMap<object, Promise<unknown>>();
 
@@ -455,6 +579,7 @@ export async function withReservationLock<T>(engine: BrainEngine, fn: () => Prom
 export async function policyReserve(ctx: OperationContext, input: ReserveInput, clock?: Date): Promise<ReserveResult> {
   const remote = ctx.remote !== false;
   assertLedgerWriteGrant(ctx, remote);
+  assertRequestIdAllowed(input.request_id);
   const reader = ledgerReader(remote, ctx);
   await settleLedgerWrites(ctx.engine, Date.now() + RESERVE_WAIT_MS);
   return withReservationLock(ctx.engine, async () => {
@@ -473,10 +598,13 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
       const original = { ...answer, decision, rule_id: stored.record.approval.rule ?? null, policy_revision: stored.record.approval.policy_revision ?? null,
         requires_approval: answer.requires_approval || decision === 'ask', reason: `the answer this request_id got when it first held the amount (${stored.record.action.at})` } as PolicyCheckAnswer;
       const hold = stored.record.hold;
-      return { ...original, reservation: hold ? { action_id: replay!, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at } : null, replayed: true };
+      return { ...original, reservation: hold ? { action_id: replay!, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at, ...(hold.dispatched_at ? { dispatched_at: hold.dispatched_at } : {}) } : null, replayed: true };
     }
     await settleLedgerWrites(ctx.engine, Date.now() + RESERVE_WAIT_MS);
-    now = clock ?? new Date();
+    await pruneDispatchedIndex(ctx.engine);
+    // Read the clock again under the lock: a live request that waited behind a newer one must still see that one's hold. A
+    // clock more than ten minutes old is no live request (a replay or a test), so it stays as given.
+    now = clock && Date.now() - clock.getTime() > 10 * 60_000 ? clock : new Date(Math.max(clock?.getTime() ?? 0, Date.now()));
     const answer = await checkPolicy(ctx.engine, { verb: input.verb, amount: input.amount, merchant: input.merchant, to: input.to }, callerScopes(remote),
       { usage: usageLookup(ctx.engine, reader, now), now });
     if (answer.exhausted && answer.enforcement === 'enforced') throw budgetExhausted('the reservation', answer.exhausted);
@@ -484,7 +612,9 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
     const summary = input.summary.trim();
     if (!summary || summary.length > MAX_SUMMARY) throw invalid('summary', `summary is required, at most ${MAX_SUMMARY} characters`);
     const at = now.toISOString();
-    const hold = { amount: input.amount.amount, currency: input.amount.currency, expires_at: new Date(now.getTime() + HOLD_TTL_MS).toISOString() };
+    const hold = { amount: input.amount.amount, currency: input.amount.currency, expires_at: new Date(now.getTime() + Math.min(input.hold_ms ?? HOLD_TTL_MS, HOLD_TTL_MS)).toISOString(),
+      // Only an allow marks it dispatched; an ask waits for an answer that may never come, so its hold ages out on time.
+      ...(input.dispatch && answer.decision === 'allow' ? { dispatched_at: at } : {}) };
     const readers = await entryReaders(ctx.engine, actor, input.owner_only);
     const fm: Record<string, unknown> = {
       type: AGENT_ACTION_TYPE, title: `${input.verb}: ${summary}`.slice(0, 120), visibility: 'private', ...(readers?.length ? { readable_by: readers } : {}),
@@ -497,8 +627,10 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
     const checked = validateActionFrontmatter(fm);
     if (!checked.ok) throw invalid(checked.field, checked.message);
     const slug = actionSlug(now, actor, requestId);
+    // Indexed before the page write, so a write that goes pending is already found; a key whose page never lands is skipped.
+    if (hold.dispatched_at) await withReservedConfigWrite(() => ctx.engine.setConfig(dispatchedKey(slug), slug), [DISPATCHED_PREFIX]);
     await writeAction(ctx, slug, fm, summary, requestId, writeRequestId(actor, requestId));
-    return { ...answer, reservation: { action_id: slug, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at } };
+    return { ...answer, reservation: { action_id: slug, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at, ...(hold.dispatched_at ? { dispatched_at: hold.dispatched_at } : {}) } };
   });
 }
 

@@ -12,11 +12,12 @@ import { resolveServeGbrainCommand } from '../core/serve-service.ts';
 import type { FollowOptions } from './follow.ts';
 import { ShadowFollower } from './follower.ts';
 import { openReadSource, type ReadSource } from './read-pool.ts';
-import { Reconciler } from './reconcile.ts';
+import { DRAIN_AT_CLOSE_MS, Reconciler } from './reconcile.ts';
 import { LOST_WRITE_UNRECORDED, lostWriteRecorder } from './follow-child.ts';
 import { confirmSeal, readBasis, sealMark, type SealConfirmOutcome, type SealDeps } from './seal.ts';
 import { createLsnWatch, makeAskHandler, type LsnWatch } from './checks.ts';
 import { epochWatch, readEpochRaw } from './evidence-epoch.ts';
+import { pgliteCloseTimeoutMs } from '../core/background-work.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
 import { readSeedRecord } from './seed.ts';
 import { MirrorQueue, zeroUsage } from './mirror.ts';
@@ -26,17 +27,21 @@ import { ShadowSupervisor, type ShadowSupervisorOptions } from './supervisor.ts'
 import { appendUsage } from './usage.ts';
 import { wrapShadowEngine } from './wrapper.ts';
 import { createWriteSampler } from './write-capture.ts';
-import { recordLost } from './write-compare.ts';
+import { recordSampleLost } from './write-compare.ts';
 import { WRITE_PROTOCOL, WriterObserver, type WriterIdentity } from './writer-observations.ts';
 import { ensureWriterHooks, primaryTakesWriterHooks } from './writer-hooks.ts';
+import { ensureCaptureHooks } from './capture-hooks.ts';
+import { closeCaptureReader } from './pg-capture.ts';
 import { claimOwner } from '../core/persistence/claim-phase.ts';
 import { hostIdFor } from '../core/persistence/identity.ts';
 import { VERSION } from '../version.ts';
 
 /** How often a long-running process appends its per-operation counts (and once more when its engine disconnects). */
 export const USAGE_FLUSH_MS = 60_000;
-/** The longest a closing process spends repairing dirty relations; what is left stays owed (the close refuses its seal). */
+/** The cap of PR 10623's exit step (`Reconciler.drainDirty`). The close no longer reads it: its one drain is `drainThenStop`, bounded by `DRAIN_AT_CLOSE_MS` (same 2 s). */
 export const EXIT_RECONCILE_CAP_MS = 2_000;
+/** What a PGLite close still needs after the drain: the pipe flush (supervisor `drainMs`, 2 s) and the database's own close. */
+const CLOSE_AFTER_DRAIN_MS = 2_500;
 
 export interface AttachShadowDeps {
   /** argv of the gbrain CLI to spawn; default the running gbrain, never a different one on PATH. */
@@ -83,6 +88,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     onAsk: (ask) => asks(ask),
     // Each new child is asked once whether the last session's seal holds; deferred, as start() runs inside a send.
     onStart: () => { confirm = undefined; revoking = null; basis = null; setImmediate(() => { if (sealDeps) askConfirm(); }); },
+    settle: (): Promise<void> => writes?.settle(2_000) ?? Promise.resolve(), // a disable (shadow stop, a pause, the restart budget) ends the child's input only after this, like a disconnect
     ...deps.supervisor,
   });
   let confirm: Promise<SealConfirmOutcome> | undefined; // the running child's seal confirmation (seal.ts), once asked
@@ -124,11 +130,11 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   const reads = seeded ? openReadSource(engine) : undefined;
   // The child's questions (checks.ts) read the primary through a source of their own, opened on first use, on a brain that was never seeded.
   let own: ReadSource | undefined;
-  const askReads: ReadSource = reads ?? { pauseMs: 0, read: (fn) => (own ??= openReadSource(engine)).read(fn), close: async () => { await own?.close(); } };
+  const askReads: ReadSource = reads ?? { pauseMs: 0, read: (fn, opts) => (own ??= openReadSource(engine)).read(fn, opts), close: async () => { await own?.close(); } };
   watch = createLsnWatch(askReads);
   void watch.ready(); // the first freshness token, so a sample captured a moment later has one to be held to
   const asks = makeAskHandler({ engine, reads: askReads, dir, rpc, samples, watch, get follower() { return follower; } });
-  if (reads) sealDeps = { dir, reads, postgres: primaryTakesWriterHooks(state.primary_engine), primary: engine, rpc, revoking: (reason) => { revoking = reason; } };
+  if (reads) sealDeps = { dir, reads, postgres: primaryTakesWriterHooks(state.primary_engine), primary: engine, rpc, revoking: (reason) => { revoking = reason; }, settle: () => Promise.race([follower?.settle(), new Promise<void>((resolve) => { setTimeout(resolve, 2_000).unref?.(); })]).then(() => undefined) };
   const askConfirm = (): Promise<SealConfirmOutcome | void> => {
     if (!sealDeps) return Promise.resolve();
     if (!confirm) {
@@ -163,26 +169,36 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     primary: engine, dir, identity: () => writerIdentity(engine),
     // A process opened while shadow mode was on outlives `stop`: it notes and repairs hooks only while state.json still says on.
     enabled: () => readShadowState(dir)?.enabled === true,
-    ...(primaryTakesWriterHooks(state.primary_engine) ? { beforeFirstNote: () => ensureWriterHooks(engine, dir) } : {}),
+    ...(primaryTakesWriterHooks(state.primary_engine) ? { beforeFirstNote: async () => { await ensureWriterHooks(engine, dir); await ensureCaptureHooks(engine, dir).catch(() => false); /* a capture that cannot be repaired leaves its samples capture_off, never a failed write */ } } : {}),
   });
   let closing = false;
   engine.registerBeforeDisconnect(async () => {
+    const closeStarted = Date.now();
     closing = true; // from here a followed write is captured even after the supervisor stops (a later callback's write): the closed follower records it as lost
     observer.stop();
     let settled = false;
+    let drain = false; // whether the exit step runs: only while shadow mode is still on
     try {
       queue.stop(); // delivers the reads still queued, so the child sees them and the counters add up
       if (supervisor.active() && supervisor.childPid !== null) queue.flushStats();
       // Let the follower finish reading what was just committed; a slow read is shed rather than waited on.
       if (follower) settled = await Promise.race([follower.settle().then(() => true), new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), 2_000).unref?.(); })]);
       await writes?.settle(2_000); // a read-back still running then is recorded as lost (`readback_abandoned`), not dropped
-      // The exit step, only while shadow mode is still on: repair the relations still marked dirty, bounded (reconcile.ts drainDirty).
-      if (reconciler && readShadowState(dir)?.enabled === true) await reconciler.drainDirty(EXIT_RECONCILE_CAP_MS);
+      await closeCaptureReader(engine); // the capture reader's own connection (pg-capture.ts)
+      // The exit step, only while shadow mode is still on (below): repair the relations still marked dirty, bounded (reconcile.ts drainThenStop).
+      drain = readShadowState(dir)?.enabled === true;
     } finally {
       clearInterval(usageTimer);
       flushUsage();
-      reconciler?.stop();
-      if (reconciler) await reconciler.idle(1_000); // a pass in flight stops at its next read and keeps its progress
+      // The repairs still owed get one bounded wait (they are not lost: a relation left owed is the next session's full pass), then stop.
+      // A drain that ended on its bound leaves its pass blocked on a store call, which waiting cannot end (the supervisor stop below does), so the close does not wait for it again: the added wait is the bound, once.
+      // PGLite gives the whole close one budget (pgliteCloseTimeoutMs) that the waits above and the pipe flush below also use, so the drain gets what is left of it after them, never more than its own bound.
+      // The wait for a pass still in flight after the drain (a full pass, with nothing dirty) takes from the same budget.
+      const leftMs = (bound: number): number => state.primary_engine === 'pglite' ? Math.max(0, Math.min(bound, pgliteCloseTimeoutMs() - (Date.now() - closeStarted) - CLOSE_AFTER_DRAIN_MS)) : bound;
+      // On PGLite an admitted primary read cannot be cut short, so the drain starts only reads that fit what is left (`fitReads`).
+      const capped = reconciler && drain ? await reconciler.drainThenStop(leftMs(DRAIN_AT_CLOSE_MS), { fitReads: state.primary_engine === 'pglite' }).catch(() => false) : false;
+      if (reconciler && !drain) reconciler.stop(); // shadow mode went off: no repair, just the stop
+      if (reconciler && !capped) await reconciler.idle(leftMs(1_000)); // a pass in flight stops at its next read and keeps its progress
       follower?.close(); // from here a write is only recorded as lost
       // Seal: tell the child its store holds every write this process committed, so the next session can carry the
       // watermark on (follow-child.ts, seal.ts). Only when the follower finished, holds nothing, and no other writer may
@@ -190,7 +206,8 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
       // A close that does not seal tells the child why, so status names the reason.
       try {
         if (follower && sealDeps && supervisor.active() && supervisor.childPid !== null) {
-          let refused: string | null = !settled ? 'follower_not_settled' : !follower.idle() ? 'follower_not_idle' : !lost.flush() ? LOST_WRITE_UNRECORDED : null;
+          // A capped drain leaves a relation owed, which no seal is written over; the child's confirmation would queue behind the same stuck repair, so it is not asked.
+          let refused: string | null = capped ? 'drain_capped' : !settled ? 'follower_not_settled' : !follower.idle() ? 'follower_not_idle' : !lost.flush() ? LOST_WRITE_UNRECORDED : null;
           let token: string | null = null;
           if (!refused) {
             const pending = Symbol('pending');
@@ -222,10 +239,19 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   // Write comparisons need the seeded store's epoch to count under (a brain that was never seeded samples no writes), a recorder for their outcomes (the child's locked tally) and a read the
   // serving process can bound: Postgres stops it with a server-side statement timeout; PGLite has one connection and a running statement cannot be cancelled, so a PGLite brain samples no writes.
   // A sample the pipe refuses, or a read-back left running at disconnect, is recorded for the owner child to count `uncomparable`: one line appended without a lock to this process's own file (this process never
-  // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is nothing to count under: the count then rides on the next line the child accepts, as it always did.
+  // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is no lost line to write: the count is owed in a record of its own instead (samplerLossHooks).
   const sampling = reads && deps.recordsWriteComparisons && hasCapability(engine, 'postgres_admin');
-  const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line) => supervisor.send(line), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), refuse: (n) => !!readEpochRaw(dir) && supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpochRaw(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason); } }) : undefined;
+  const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line, token) => supervisor.send(line, token), reserve: () => supervisor.reserve(), release: (token) => supervisor.release(token), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), ...samplerLossHooks(dir, supervisor) }) : undefined;
+  void writes?.prepare(engine).catch(() => undefined); // the capture reader's first tick: a write before it is capture_unbounded
   return { engine: wrapShadowEngine(engine, sink, { sampleRate: state.sample_rate, random: deps.random, follow, onCommittedWrite, writes }), queue, supervisor, follower, reconciler, observer, lsnWatch: watch };
+}
+
+/**
+ * The sampler's two ways to write down a sample it could not send: a lost line under the current epoch (`lost`), or else an owed record (`refuse`, supervisor.ts `oweRefused`). The owed record needs no epoch and no running worker, so a sample
+ * refused before the first worker opened an epoch, or as its send found shadow mode turned off, is owed durably and the next owner worker books it (`receipt_orphaned`); it never waits in memory for a line that may not come.
+ */
+export function samplerLossHooks(dir: string, supervisor: Pick<ShadowSupervisor, 'oweRefused'>): { refuse: (n: number) => boolean; lost: (reason: string, n?: number) => boolean } {
+  return { refuse: (n) => supervisor.oweRefused(n), lost: (reason, n = 1) => { const epoch = readEpochRaw(dir)?.epoch_id; return epoch !== undefined && recordSampleLost(dir, epoch, reason, n); } };
 }
 
 /** The write sampler's count of this process's writes that can change a compared row (follower.pageLinkWrites, not every batch: `published` stays what the stable rerun in checks.ts reads). */

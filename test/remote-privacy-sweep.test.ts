@@ -188,6 +188,7 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   get_chunks: { slug: WORLD_FENCE_SLUG },
   resolve_slugs: { partial: 'world-page' },
   whois: { query: WORLD.pageTitle },
+  known_names: {},
   policy_check: { verb: 'send' },
   log_action: { verb: 'send', summary: 'Sent the sweep note', request_id: '6007a5e0-0000-4000-8000-0000000000a1' },
   policy_reserve: { verb: 'spend', amount: 1, currency: 'USD', summary: 'Sweep hold', request_id: '6007a5e0-0000-4000-8000-0000000000a2' },
@@ -199,6 +200,8 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   chronicle_last_seen: { entity: WORLD_PAGE_SLUG },
   find_experts: { topic: 'WORLDSWEEP' },
   find_trajectory: { entity_slug: WORLD_PAGE_SLUG },
+  find_conflicts: { slug: WORLD_PAGE_SLUG },
+  entity_timeline: { slug: WORLD_PAGE_SLUG },
   learned: { since: '2000-01-01' },
   find_contradictions: {},
   search_by_image: {},
@@ -256,6 +259,8 @@ const EXPECTED_BY_SHAPE: Record<string, Partial<Record<Shape, Outcome>>> = {
   list_jobs: { scalar: 'error', federated: 'ok' },
   // The switch needs a connection that can call remember: the read-only federated grant cannot.
   memory_conversation_mode: { scalar: 'ok', federated: 'error' },
+  // known_names_unavailable/source_bound: the scalar default read cannot reach every source that holds pages.
+  known_names: { scalar: 'error', federated: 'data' },
 };
 
 // ── Expected outcome per op ──────────────────────────────────────────────
@@ -300,6 +305,7 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   get_chunks: 'data',
   resolve_slugs: 'data',
   whois: 'data',
+  known_names: 'data',
   get_backlinks: 'data',
   traverse_graph: 'data',
   rank_entities: 'data',
@@ -316,6 +322,7 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   propose_jobs: 'error', // propose_owner_only: the sweep's remote caller is not the install's owner
   propose_decide: 'error', // propose_owner_only, as above
   agent_policy: 'ok',
+  policy_snapshot: 'ok',
   capabilities: 'ok',
   ledger: 'ok',
   get_action: 'error', // ledger_action_not_found: the sweep's caller passes an action_id that names no action
@@ -330,6 +337,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   find_contradictions: 'ok',
   find_experts: 'ok',
   find_trajectory: 'ok',
+  find_conflicts: 'ok',
+  entity_timeline: 'ok',
   learned: 'ok',
   find_anomalies: 'ok',
   get_recent_salience: 'ok',

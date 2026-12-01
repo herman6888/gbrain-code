@@ -114,8 +114,11 @@ const CLASSIFIED: Record<string, Args | { skip: string }> = {
   find_contradictions: { slug: GUEST },
   find_experts: { topic: SENTINEL },
   find_trajectory: { entity_slug: GUEST },
+  find_conflicts: { slug: GUEST, source_id: SRC },
+  entity_timeline: { slug: GUEST, source_id: SRC },
   policy_check: { skip: 'answers from the owner-approved agent policy in the default source only; no guest-source text reaches it' },
   agent_policy: { skip: 'returns the owner-approved agent policy rules from the default source only; no guest-source text reaches it' },
+  policy_snapshot: { skip: 'returns the served policy snapshot (owner-approved rules, enforcement mode and tool map) projected to the caller\'s scopes; no page text from any source' },
   ledger: { skip: 'derived totals over agent_action pages in the default source only; no guest-source text reaches it' },
   get_action: { skip: 'one agent_action page in the default source only; no guest-source text reaches it' },
   ledger_entries: { skip: 'derived fields of agent_action pages in the default source only; no guest-source text reaches it' },
@@ -131,6 +134,7 @@ const CLASSIFIED: Record<string, Args | { skip: string }> = {
   questions_status: { id: 'q-1' },
   storage_find: { query: SENTINEL }, storage_list: {}, storage_get: { id: SENTINEL },
   check_claims: { text: 'The ' + SENTINEL + ' offsite has 3 people.' },
+  known_names: { types: ['note'] },
 };
 /** Reads whose owner answer must contain the guest page's text, so the contract is exercised, not vacuous. */
 const MUST_REACH = ['get_page', 'list_pages', 'find_pages', 'search', 'query', 'search_exact', 'get_chunks', 'fetch', 'get_versions', 'chronicle_day'];

@@ -24,8 +24,9 @@ The first call of a seed writes the manifest. It is refused (`invalid_state`) un
 records a new store holds (`Mformat`, `Cversion`, `Sdefault`). A later call is refused (`invalid_state`) unless it
 carries the same seed id. So a second seed never lands on top of a first, and a retried batch of the same seed skips
 the rows it already stored. A refused batch stores nothing, the manifest included. To seed again, the caller opens a
-new store directory: `gbrain engine shadow stop --delete`, then `gbrain engine shadow seed` (the command refuses
-`--reseed` and a second seed with that step). A seed that stopped before `seed.json` was written is cleared by
+new store directory: `gbrain engine shadow reseed --plan`, then the `--yes --expect <plan_hash>` step it prints (the old store
+moves aside under `retired/` and nothing is deleted), or `gbrain engine shadow stop --delete`, then `gbrain engine shadow seed`
+(the command refuses `--reseed` and a second seed with that step). A seed that stopped before `seed.json` was written is cleared by
 `gbrain engine shadow seed --restart`, which deletes the partial store and seeds again from the start.
 
 ### The owner-only held flag and a store seeded by older code
@@ -46,7 +47,7 @@ that finds the store not held removes the held record its rows wrote, so a resto
 the primary never flagged does not hold the store. A source row holds nothing in the store, because the row does not say
 whether the primary's sources trigger ran (a write that leaves `config` alone, such as a sync timestamp, does not run
 it). So a follow batch of `sources` or `owner_only_marks` reads the primary's flag in the same snapshot as its rows and,
-when it is set, holds the store first (`seedOwnerOnlyHeld`). A followed mark holds the store, as the marks trigger does.
+when it is set, holds the store first (`seedOwnerOnlyHeld`). A copied mark never holds the store, in a seed batch, a follow batch or a reconcile interval alike: the held record comes only from the primary's flag, so following a mark from a primary that did not hold leaves the store open, and the mark hides nothing until the flag is copied.
 The store's own writers (`upsert_source` when it creates the source or sets a config, `update_source_config`, `replace_source_config`,
 `archive_source`, `restore_archived_source`, `advance_sync_checkpoint` and `attach_source_path`, whose SQL names
 `config` in its SET list) hold when they change a source row and its new config is owner-only, `insert_source` holds
@@ -54,22 +55,38 @@ when it inserts an owner-only source (the trigger also runs `BEFORE INSERT`), an
 refuses before it holds (the unique name index rolls the SQL UPDATE and its hold back), and deleting an owner-only source holds even when the source has no page, as
 the source-delete trigger does. The released builds before these writers held stored owner-only sources without the
 record, so a store counts as theirs when it lacks the native-store marker `M owner_only_native`, which this build writes
-when it makes a store and on every open that can write (`owner_only_marks::mark_native_at_open`). That open holds the
-store when any source is owner-only, in the transaction that writes the marker, so a source an older build made
-owner-only keeps the brain held after this build turns it open. It fails closed: a store an older build seeded from a
-primary that never held for its owner-only source is held too, which hides more and shows nothing. It cannot see a
-source an older build made owner-only and turned open (or deleted) before this build opened the store, or an older
-build's owner-only write to a store that already has the marker. A read-only open writes nothing. A reconcile interval rewrite copies a snapshot, not a
+when it makes a store and on every open (`owner_only_marks::mark_native_at_open`).
+That open holds the store when any source is owner-only, or when no seed made it and it already holds a page or a fact (an
+older build kept pages and facts with no record of whether an owner-only source once held them), in the transaction that
+writes the marker, so a source an older build made owner-only keeps the brain held after this build turns it open. It fails
+closed: a store an older build seeded from a primary that never held for its owner-only source, or an older native store
+that never held owner-only data at all, is held too, which hides more and shows nothing. It cannot see an older
+build's owner-only write to a store that already has the marker. A read-only open writes nothing, so it cannot record the
+hold: that handle reads the store as held for as long as it is open (an in-memory assumption, like the member-access flag
+a scan could not store), and the next writable open records it. A reconcile interval rewrite copies a snapshot, not a
 primary write, so like a seed batch it removes a held record its own rows wrote when the store was not held. A relation
 digest does not cover the comment, so every reconcile pass over `owner_only_marks` or `sources` reads it again and, when the primary holds and the store does not
 (the follower missed a source that was owner-only for a moment), holds the store and counts one repaired row of
 `owner_only_marks`. The replay copy runs `gbrain_owner_only_hold()` on each SQL copy. `seed.json` gains no field.
 
-A new seed writes the record `M owner_only_mirror`, which says the store keeps global marks and the held record. A seeded
-store without it was seeded by code that dropped them, so `owner_only_mark_state` reports `closed` and `held` as true for
+A new seed writes the record `M owner_only_mirror` = `2`, which says the store keeps global marks, the held record and the marks of
+facts, takes and timeline entries. A seeded store without it, or with the first version of it (`1`: global marks and the held
+record, but not the row marks), was seeded by code that dropped them, so `owner_only_mark_state` reports `closed` and `held` as true for
 it, and the read guard treats it as held and closed (every concept and question counts as owner-only lineage, as
-under a global mark): reseed it. Page reads that no lineage rule touches are not affected. A store that no seed made has
+under a global mark): reseed it. A function-form read of it (a non-owner read that judges a page, fact, take or timeline entry) is refused, see
+[Refusals](#shadow_reseed_required). The owner's reads and the closed form are not refused. A store that no seed made has
 no manifest and no record rule.
+
+A rollback to v0.60.789.0 or older keeps the `2`: those builds trust any marker and never rewrite it, but their follow drops
+each new mark of a fact, take or timeline entry (it stores the row's digest entry, not the mark, so no later pass repairs it).
+Every open of this build checks a seeded store whose marker reads `2` for that trace, a digest entry of such a mark with no
+mark (`owner_only_marks::check_mirror_at_open`, one scan of the marks' entries per open), and writes the marker
+`2-dropped-by-older-build` when it finds one, so the store refuses as an older seed's does until a reseed. A read-only open
+writes nothing and reads the marker as that value for as long as the handle is open. It cannot see an older follow that
+only failed to remove a mark: the store then hides a row the primary shows, never the reverse. While the older build runs, its own
+reads of the store ignore the marks of facts, takes and timeline entries, since it checks only that the marker exists; a
+shadow store serves no user reads, and that build counts its comparisons under its own adapter version, so they are never
+mixed with this build's.
 
 ## The command and `seed.json`
 
@@ -106,6 +123,58 @@ backups, and a PGLite brain another process holds is not opened either (`pglite_
 `could not open the brain (<code>)` before it creates anything. What the seed does write is under the shadow directory:
 the Rust store and `seed.json`.
 
+## Refusals
+
+The seed refuses, and says why, before it can leave a seed that shows less than the primary holds.
+
+### `seed_reads_limited`
+
+The seed copies and counts what its login can read. A table whose reads row-level security limits, or that the login cannot
+`SELECT`, shows the seed fewer rows than the primary holds: a hidden `derivation_inputs` row counts as a gap of zero, and
+the store then serves pages derived from rows the primary hides. So the seed asks the migration v328 reads-complete test of
+every base table of the current schema, and refuses with `seed_reads_limited` when any answers no. `owner_only_marks` keeps
+its own refusal, `owner_only_marks_unreadable`. That refusal never depends on the primary's `gbrain_owner_only_marks_denied`
+function: when the marks table exists, the check is that function (if installed) or the v328 test, so a primary without the
+function still refuses a login that reads only some of the marks. Only a primary with no marks table passes it.
+
+The check runs before the first row and again after the last. Every table the login can select is locked `ACCESS SHARE` (in
+sorted order, with a bounded `lock_timeout`) before the snapshot, so a policy change on it waits for the seed instead of landing
+between the check and the reads; a table without `SELECT` is refused without a lock attempt. The seed copies in short pieces, each its own read-only
+transaction, and every piece does the same: it finds the tables outside the transaction, locks them first, finds them again in
+its snapshot, and refuses before it reads. Each read and each count of a piece also carries the reads-complete test in its own
+statement (role membership is checked against the live catalog, so a membership revoked after a check in a statement of its own
+would hide rows from the read beside it). A refusal after earlier pieces copied rows has `outcome` `partial`; the progress file
+is kept, and once the login reads every row the same command resumes. The refusal carries:
+
+| Field | Value |
+| --- | --- |
+| `code` | `seed_reads_limited` |
+| `tables` | the schema-qualified names, sorted |
+| `role`, `schema` | the login's current role and schema (no credentials, no URL) |
+| `requirement` | the seed login must `SELECT` every row of each listed table |
+| `outcome` | `none`: refused before any row reached the Rust store. `partial`: rows had reached it, so `gbrain engine shadow seed --restart` replaces it |
+| `doc` | this section |
+
+`gbrain engine shadow seed --json` prints these fields to stdout and the message to stderr; the last line of the message is the
+way out: ask the primary database operator for an authorized complete-read login for the listed tables, then retry once. The
+refusal never suggests a role attribute, a grant or a weaker policy, and the seed never modifies the primary.
+
+A reconcile pass gives every relation it repairs the same protection (`reads_limited` for a relation other than the marks,
+`owner_only_marks_unreadable` for the marks). Before a relation's intervals the pass asks the same reads-complete test of the
+tables the relation's read touches; when the login's reads are not complete the relation is not replaced, the pass is not
+verified, and the follow child is told the relation is dirty, so the coverage watermark stays invalid until a pass reads it in
+full. Each interval then reads its rows in the same statement as that test, so a role membership revoked between the check
+and the read leaves the relation unreadable instead of reading the rows it hides as deleted. Every table an interval reads
+(for `pages`, also `page_projection_jobs` and `sources`) is locked ACCESS SHARE before the interval's snapshot, so a policy
+change on it waits for the read instead of landing after the snapshot. A login whose SELECT on the table was withdrawn after
+the check is refused by Postgres (`42501`); the pass handles that refusal as the same limited read. A row the login cannot see
+is never removed from the store.
+
+A positive owner-only hold is copied on every pass over the marks or the sources, whether or not the login reads their rows (the
+hold is a catalog comment, and it only makes the copy stricter); only clearing a hold needs a complete read. A full pass that
+skipped a relation that keeps an id counter sends no `allocatorCheck`: the store reads a missing maximum as an empty table, so
+the result an earlier pass left (a failure, or none) stands until a pass reads every maximum.
+
 ## Rows
 
 A row is `{ <column>: <text> | null }`: each column is the Postgres text of its value (`::text`, with the session
@@ -120,7 +189,7 @@ keyset batches in key order. The relations come in groups, each in its own file 
 
 | Relation | Kept | Notes |
 | --- | --- | --- |
-| `sources` | the source record | a row equal to the stored record is skipped; a different one replaces it (the fresh store holds `default`) |
+| `sources` | the source record, including `last_commit` (the commit the source's last git sync reached; null stays null) | a row equal to the stored record is skipped; a different one replaces it (the fresh store holds `default`) |
 | `config` | the key and value | a row equal to the stored value is skipped. `version` is never copied: a different value is dropped (`config_version_differs`), so the store keeps its own schema version |
 | `pages` | the page record, its body state, salience, contextual-retrieval state, page signature, extraction record and projection job | an id already held is skipped; a slug held by another id is `constraint_violation`. The row also carries the page's `page_projection_jobs` row as `projection_job_revision`, `projection_job_reason` and `projection_job_updated_at` (a left join on the page's source incarnation and slug, null when the primary queued no job). A job row is stored with the primary's revision, reason and time |
 | `tags` | the tag and its `tag_source` | the page's `updated_at` and revisions do not move |
@@ -130,11 +199,11 @@ keyset batches in key order. The relations come in groups, each in its own file 
 | `slug_aliases`, `page_aliases` | the alias; a derived page alias (`declared`, `subject`) keeps `case_sensitive` and `alias_text` | a held alias is skipped |
 | `facts` | the fact, its tier, its write receipt and its embedding | an id already held is skipped |
 | `takes` | the take, its tier and origin, its write receipt and its row key | `claim_rev` starts at 0. The vector is kept only when it is current (hash equals the md5 of the claim, model and `embedded_at` set) |
-| `owner_only_marks` | the mark of a page, and every `('*', name)` mark as a global mark (`M owner_only_mark/global/<name>`) | a mark on any other table is dropped (`owner_only_mark_not_a_page`). The follow holds the brain for it; a seed batch takes that hold off again, so the primary's flag decides. `owner_only_mark_state` reads `rowSecurity` from the `row_security` global mark and `closed` from any other global mark (`unguarded`, or a name this build does not know, as SQL's read mode closes lineage reads on any `'*'` mark). A sticky `M owner_only_mark/held` record (nothing removes it) keeps `held` true as SQL's flag does: the seed writes it from the primary's catalog flag only, and the follow writes it for each mark and owner-only source it stores (see "The owner-only held flag" above); the follow removes a global mark when the primary drops it. A source the follow turns open keeps the brain held. A reconcile whose login cannot read every mark (`gbrain_owner_only_marks_denied('r')` is true on the primary) leaves `owner_only_marks` unrepaired and the pass unverified (`owner_only_marks_unreadable`): a mark row-level security hides from it is not a delete. The marks are not counted done, so a resumed pass reads them again. Each interval of the marks checks again in its own read, after its rows, so a policy that takes effect after the pass began replaces nothing. The page need not exist (a hard delete leaves the mark), and the page id counter is raised past the marked id so no new page takes it |
+| `owner_only_marks` | the mark of a page, the mark of a fact, a take or a timeline entry (`M owner_only_mark/<table>/<id>`, table `facts`, `takes` or `timeline_entries`), and every `('*', name)` mark as a global mark (`M owner_only_mark/global/<name>`) | a mark on any other table is dropped (`owner_only_mark_not_a_page`). A page or row mark whose `row_id` is no database id (text that is not a number, `0`, a negative number, or a number above 9223372036854775807, the largest bigint) is dropped (`owner_only_mark_not_a_row_id`): the primary keeps `row_id` as text and matches it against `id::text`, so such a mark protects no row there, and the import goes on without moving any counter. The follow drops a new mark of that kind the same way, and its removal changes nothing. A copied mark never holds the brain: the primary's flag decides. A row mark hides its row from a non-owner read in the function form (`fn`, the form of `gbrain_owner_only_lineage`) while the guard is on: `listFactsByEntity` and the other fact reads, `listTakes`, `searchTakes`, the take vector search, the resolved-take count, the take stats and calibration reads, `getTimeline`, the dated timeline reads (`getTimelineForDate`, `getSince`, `getOnThisDay`, `getLastSeen`), and the take and timeline row attribution. A row mark alone never turns the guard on (SQL's guard reads an owner-only source and the held flag, and the seed copies the primary's flag), and neither does a global mark: only the held record, an owner-only source or a page mark does. The follow removes a row mark when the primary drops it. A mark whose `row_id` is a number spelled other than its plain decimal (`'007'`, `'+7'`) names no row on the primary, which matches a mark against `id::text`, but the store keeps it as the mark of the row it spells: a lone such mark hides that row from a non-owner read in the function form where the primary shows it. This is a known over-hide, never a leak, and a reseed keeps it; the shadow comparison counts a read it changes as an unexplained `diff`. The follow dropping such a mark removes nothing, so the mark the plain spelling (`'7'`) left stays. The row need not exist, and its id counter is raised past the marked id. `owner_only_mark_state` reads `rowSecurity` from the `row_security` global mark and `closed` from any other global mark (`unguarded`, or a name this build does not know, as SQL's read mode closes lineage reads on any `'*'` mark). A sticky `M owner_only_mark/held` record (nothing removes it) keeps `held` true as SQL's flag does: the seed and the follow write it from the primary's catalog flag only (see "The owner-only held flag" above); the follow removes a global mark when the primary drops it. A source the follow turns open keeps the brain held. A reconcile whose login cannot read every mark (`gbrain_owner_only_marks_denied('r')` is true on the primary) leaves `owner_only_marks` unrepaired and the pass unverified (`owner_only_marks_unreadable`): a mark row-level security hides from it is not a delete. The marks are not counted done, so a resumed pass reads them again. Each interval of the marks checks again in its own read, before its rows, so a policy that takes effect after the pass began replaces nothing, and a login whose `SELECT` was revoked mid-pass leaves the marks unrepaired and the watermark invalid (`owner_only_marks_unreadable`) instead of failing the read with a bare 42501. The page need not exist (a hard delete leaves the mark), and the page id counter is raised past the marked id so no new page takes it |
 | `slug_rename_history` | the old-to-new pair | alias rows are not touched |
 | `fact_withdrawals` | the withdrawal, with the primary's `fact_hash` and `withdrawn_at` | the hash is not computed again |
 | `page_purges` | the purge tombstone (slug, request id, time) | |
-| `oauth_clients` | the spend columns: client id, name, scope, bound tools, daily budget, `deleted_at` | every other column is reported as unmapped (the store keeps no credentials yet) |
+| `oauth_clients` | the spend columns: client id, name, scope, bound tools, daily budget, `deleted_at`; and the member binding `member_id`, which `whoami`'s `shared` and `listUnboundClientIds` read | every other column is reported as unmapped (the store keeps no credentials yet). A store seeded before the binding was kept holds its clients unbound; seed it again to carry the bindings. A seeded store that finds no other holder answers `hasNonOwnerAccessHolder` with `invalid_state` (whoami's `shared` reads null); a holder it finds answers true: the seed copies no `access_members`, so it cannot tell |
 | `page_versions` | the snapshot, its tier and origin, change reason and body reference | the version id and `snapshot_at` are kept |
 | `files` | the file, its page index entry | a path held by another id is `constraint_violation` |
 | `raw_data` | the raw data of a page and source | the serial `id` is not kept; `fetched_at` is kept |
@@ -282,7 +351,7 @@ ids, chunk `created_at`). `losses` counts, by reason, the rows dropped and the v
 | `vector_without_embedded_at` | the embed time of a vector with none (stored as time 0) |
 | `take_vector_not_current` | a take vector that is not current |
 | `frontmatter_alias_columns` | `case_sensitive` or `alias_text` on a `frontmatter` page alias (the store keeps both columns for the derived origins only) |
-| `owner_only_mark_not_a_page` | an owner-only mark on a table other than `pages` and `*` (the store marks pages and global marks only; the row is dropped, and the follow holds the brain for it, see `owner_only_marks` above) |
+| `owner_only_mark_not_a_page` | an owner-only mark on a table other than `pages`, `facts`, `takes`, `timeline_entries` and `*` (a table the store has no mark for; the row is dropped, and the follow holds the brain for it, see `owner_only_marks` above). Marks on facts, takes and timeline entries used to be dropped here too: a copy seeded before this build holds none of them, and a non-owner read of it refuses, see [Refusals](#shadow_reseed_required) |
 | `spend_hold_job_dropped` | the job of a spend hold (stored as null: jobs are not copied) |
 | `segmented_version_body` | the segments a segmented page version references (its generation and size are kept) |
 | `legacy_version_columns` | a page version with NULL `title`, `type`, `tags`, `knowledge_revision` or `is_deleted`: the store holds an empty value |
@@ -294,6 +363,39 @@ Some unmapped columns are expected, not losses:
 | --- | --- | --- |
 | `pages.generation` | unmapped, known value: the primary's cache clock; the Rust store keeps 1 | the `query_cache` freshness check (`query_cache` is not copied) and the dedupe plan fence (`identity-decisions.ts`, applied only when `p.generation = pl.generation`), which a Rust identity-decisions family must replace. The store refuses `applyIdentityDecisions` today, so no read differs yet |
 | `pages.content_author`, `pages.content_author_hash` | unmapped, any value: who wrote the page's live text and the hash they wrote (migration v342, GST-4056); the Rust store keeps neither | the importer-trust reads (`identity/speaker-owner.ts`, `transcripts/importer-provenance.ts`) run SQL on the primary only, so no store read differs yet; a Rust family serving them must keep both columns first |
+
+## Known differences
+
+- An owner-only mark whose `row_id` is not written the way the row's id prints (`'007'`, `'+7'`) protects no row on the
+  primary, which compares `row_id` with `id::text`. The store reads it as row 7 and hides that row from non-owner
+  function-form reads, and the follow ignores the removal of such a mark (`owner_only_marks::mark_row_id`), so the store
+  hides more than the primary, never less. Only a manual insert on the primary makes such a mark. The shadow comparator
+  has no explained category for it: a read it changes counts as a `diff`, which blocks the swap.
+
+## Read refusals
+
+A read of a shadow copy can refuse instead of answering. Each refusal names the code, what the copy lacks and the next step.
+Nothing is read or changed when a call refuses.
+
+### shadow_reseed_required
+
+The copy was seeded by code that did not copy the owner-only marks of facts, takes and timeline entries (its
+`M owner_only_mirror` record is absent or `1`; this build writes `2`), or this build seeded it and a follow of
+v0.60.789.0 or older then dropped marks (the record is `2-dropped-by-older-build`), so it cannot tell which rows the primary hides from a
+non-owner. A read that judges those rows in the function form (a page, fact, take or timeline entry read for a caller who is
+not the owner, with the `fn` or `lineage` owner-only form) refuses with the code `shadow_reseed_required`. The message
+names the kind of row read, the marker the copy holds (`absent` or its value) and the one this build needs (`2`), and says
+nothing was read or changed. The refusal comes from one place (`owner_only::reseed_required`), so every read says it the
+same way. The owner's reads, the closed form (which already hides every row while the copy is held and closed), and a store
+no seed made are not refused.
+
+The next step is not an automatic one: ask the brain owner to confirm that the primary is authoritative and to approve
+replacing the shadow copy, then run `gbrain engine shadow reseed --plan` and the `--yes --expect <plan_hash>` step it
+prints (see "Claiming the store" above). Do not delete a
+Rust brain that is the authoritative one; a shadow copy is only a copy.
+
+Limit: the message labels the read by the kind of row (page, fact, take, timeline entry), not by the name of the engine
+member that made the call, because the store does not know the member's name at this depth.
 
 ## The seed calls
 
@@ -381,7 +483,10 @@ A delete removes a row's digest entry, which would take its generation along, so
   generation. Entries it removed need no tombstone, and a key it found absent is covered by the fence. The fences of a
   relation are disjoint pieces of one function from sort key to the highest generation that read the key: a new fence
   raises the pieces it overlaps and merges neighbours of equal generation, so repeating a pass over the same intervals
-  leaves one fence per interval and passes over adjacent intervals at one generation leave one fence in all.
+  leaves one fence per interval and passes over adjacent intervals at one generation leave one fence in all. Only the
+  pieces the new fence overlaps or touches are looked at, found by position, and only the pieces that changed are
+  written. A piece left as it was is not written again and one that merged away is deleted. One more fence therefore
+  costs the pieces it reaches, not the pieces the relation holds.
 
 A `replaceInterval` at `g` also removes the tombstones inside `[lo, hi)` with a generation up to `g`, which its own
 fence supersedes. What stays is bounded by the keys followers deleted since the last pass over their sort range, plus
@@ -410,6 +515,13 @@ the holder's entry generation, tombstone and covering fence. When one of them is
 nothing is displaced. A new row (no old version) that meets a newer holder when it is stored is skipped the same way,
 before the holder is removed. An older holder is displaced as before, so a newer call still wins either order.
 
+That check is one scan for the whole batch, however many rows take a key. The keys the rows take are indexed first and
+each distinct key gets one id, however many rows ask for it. The scan then reads the relation's digest entries one at a
+time and keeps only the entries that hold a key, each once, with the ids of the keys it holds, so what is kept grows
+with the holders, the rows and the distinct keys, not with the relation and not with each pair of row and holder. A
+holder's generation is read once; a row is skipped when a newer holder holds any key it takes. A batch with no row that
+moves a key (and none that takes a stored token's hash) does not scan.
+
 A page is the one row whose record holds rows of other relations: its tags and their sources. Displacing a page removes
 the record, so the tags go with it, and when the page is stored again nothing carries them back (a replace carries them
 across; a displacement has no row to carry them from). So displacing a page also deletes the digest entries of its
@@ -425,8 +537,10 @@ type, source, origin), `slug_aliases`, `page_aliases`, `facts` (the markdown row
 `code_edges_chunk`, `code_edges_symbol`, `decide_proposals`, `decide_review_proposals`, `wake_forgets`, `entity_identities` (source, page) and
 `link_transitions` (origin, from, to, type, link source, kind, day, producer). The holder is
 found through the digest entries' identity columns (an `access_tokens` row that takes the hash of a stored token finds that
-token by the hash itself, which no digest entry holds), scanning the relation's entries once per call that has a row to
-check (a row that moves a key, or collides), so a swap costs a pass over the relation. A stored row that has no digest entry (imported without digests) cannot be found:
+token by the hash itself, which no digest entry holds). The batch check above is one scan of the relation's entries, so a
+swap costs one pass however many rows trade keys. A row that then collides with a stored row the call does not name
+displaces it, and finding that holder is one more scan, made for that row alone so that it sees what the call has
+stored and displaced since, so a displacing clash costs one more pass. Every scan decodes one entry at a time. A stored row that has no digest entry (imported without digests) cannot be found:
 the collision stays an error, except for a row with no entry of its own, which replaces the stored row it names by its
 primary key as before.
 
@@ -437,7 +551,11 @@ primary key as before.
   and their digest entries, `SET NULL` clears the column. Deleting a page removes its tags, chunks (and their
   code edges), links from and to it, timeline entries, versions, raw data, takes (and the citations of those takes),
   wanted links, facts reconcile mark, entity identity memberships, link relationship state and link transitions, and the
-  digest entries of those rows go with them.
+  digest entries of those rows go with them. The dependents' entries are found by one scan of each dependent relation
+  per delete batch, however many rows the batch deletes. The scan decodes one entry at a time and keeps only the sort
+  keys of the entries that name a deleted row, which are deleted once the scan is over. Deleting one page therefore
+  holds the matching entries, not the dependent tables, and the memory it needs stops at what the database's read
+  cache holds instead of growing with the table.
 - Replace (the row changed): the old row is removed or overwritten in place and the new one stored, and its dependents
   stay. Replacing a page keeps its chunks, links and tags readable. Where a relation's importer
   overwrites a different stored value itself (`sources`, `config`), the row is stored over the old one.
