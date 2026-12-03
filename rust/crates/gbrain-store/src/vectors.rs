@@ -37,6 +37,7 @@ use crate::embeddings::{
 };
 use crate::error::{Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
+use crate::generations::needs_rederive::page_marked;
 use crate::keyword::{DateBound, DateWindow, frontmatter_holds, parse_trust_floor};
 use crate::kv::{KvRead, KvWrite};
 use crate::pages::{PageRecord, read_page_by_id};
@@ -491,7 +492,7 @@ fn page_passes(
             && !page
                 .chunker_version
                 .is_some_and(|v| v >= SAFE_FENCE_CHUNKER_VERSION));
-    if hidden {
+    if hidden || page_marked(read, page.id)? {
         return Ok(false);
     }
     if let Some(policy) = &options.exclude_private
@@ -1382,6 +1383,7 @@ fn search_takes(
         let eligible = page.deleted_at_us.is_none() && !page.frontmatter.contains_key("quarantine");
         if !take_in_scope(&options.source_ids, &page.source_id)
             || (options.eligible_only && !eligible)
+            || crate::generations::take_hidden_by_rederive(read, take.id, take.page_id)?
         {
             continue;
         }
@@ -2429,6 +2431,23 @@ mod tests {
             claims(json!({"eligible_only": true})),
             ["axis zero take", "axis one take"]
         );
+        // Marking a take or its owning page in needs_rederive hides it when eligible_only is true.
+        let mark_take: crate::generations::needs_rederive::MarkRederiveArgs =
+            serde_json::from_value(json!({
+                "table": "takes", "ids": [id("axis one take").to_string()], "sourceId": "default",
+                "reason": "purged", "hiddenNow": [],
+            }))
+            .unwrap();
+        s.mark_needs_rederive(&mark_take).unwrap();
+        assert_eq!(claims(json!({"eligible_only": true})), ["axis zero take"]);
+        let mark_page: crate::generations::needs_rederive::MarkRederiveArgs =
+            serde_json::from_value(json!({
+                "table": "pages", "ids": [main.to_string()], "sourceId": "default",
+                "reason": "purged", "hiddenNow": [],
+            }))
+            .unwrap();
+        s.mark_needs_rederive(&mark_page).unwrap();
+        assert!(claims(json!({"eligible_only": true})).is_empty());
     }
 
     #[test]

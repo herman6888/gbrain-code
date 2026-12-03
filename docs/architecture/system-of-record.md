@@ -87,7 +87,7 @@ also contain knowledge absent from canonical files and must be backed up.
 | `raw_data` | Webhook/transcript sidecars; not user-authored knowledge. |
 | `subagent_messages` / `subagent_tool_executions` / `subagent_rate_leases` | Runtime job state. Replay-only, not persistent knowledge. |
 | `oauth_clients` / `oauth_tokens` / `access_tokens` | Credentials. Not in source control by definition. |
-| `mcp_request_log` | Audit trail. Volatile by design; opt-in retention (`cycle.purge.mcp_request_log_retention_days`) prunes request rows past its window into the per-token tally `mcp_request_log_rollup` and keeps audit rows. |
+| `mcp_request_log` | Audit trail. Volatile by design; default 90-day retention (`cycle.purge.mcp_request_log_retention_days`, `0`/`off` disables) prunes request rows past its window into the per-token tally `mcp_request_log_rollup` and keeps audit rows. |
 | `minion_jobs` / `minion_inbox` / `minion_attachments` | Job queue. Restarts re-enqueue or drop. |
 | `eval_candidates` / `eval_capture_failures` | Contributor-mode dev loop; opt-in capture. |
 | `dream_verdicts` | Scored triage cache (salience score, quotes, entities, judging model + prompt version). Rows carry a 30-day `expires_at` TTL: reads treat expired rows as misses and the synthesize phase sweeps them, so nothing lives forever. Rebuildable via `gbrain dream retriage --force`. |
@@ -237,6 +237,7 @@ or a physical projection that leaves attribution untouched):
 <!-- write-attribution-covered:start -->
 - `src/commands/extract-timeline-db.ts` (2): `gbrain extract timeline --source db` commits one `maintenanceTransaction` per 100-row batch on unmanaged brains; managed brains publish per page through a maintenance request.
 - `src/commands/migrate-engine.ts` (5): engine copy keeps the source rows' attribution values verbatim.
+- `src/commands/migrate-needs-rederive.ts` (3): engine migration seeds marked `takes` rows, re-syncs plain `life-chronicle:event:*` rows, and copies event timeline rows preserving `event_page_id` on the unmanaged target.
 - `src/commands/sync/holds.ts` (1): a full sync's move of a held rename (`updateSlug` and its `source_path`) runs in one `maintenanceTransaction`; managed sources publish renames through the sync request preparer.
 - `src/commands/sync/rename-collision.ts` (2): the legacy sync rename (`updateSlug`, and the tombstone re-key when the destination slug is a soft-deleted row, #5431) runs with its `source_path` repair in one `maintenanceTransaction`; managed sources publish renames through the sync request preparer.
 - `src/core/calibration/undo-wave.ts` (1): the calibration wave undo of take resolutions runs in `maintenanceTransaction`.
@@ -264,6 +265,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/facts/gone-page-facts.ts` (4): a retention purge expires the purged pages' facts in its delete transaction, in `maintenanceTransaction` (the bulk purge and the per-tombstone purge of a source the belief ledger records; `purgeDeletedPagesCoordinated`).
 - `src/core/facts/forget.ts` (4): the legacy fence expiry, withdrawal and strike-through each run in `maintenanceTransaction` (nested inside a caller's coordinated write, they keep its actor).
 - `src/core/facts/ontology-rekey.ts` (2): B-10's duplicate-observation drop runs in its caller's transaction immediately before the caller's re-key: the rename's `maintenanceTransaction`, the `relink_facts` publication, the phantom redirect's fact move and `repair facts-rehome`'s move; every caller is attributed.
+- `src/core/facts/owner-relink.ts` (1): `gbrain facts relink --owner` and `--move-entity`: `managed_maintenance_owner_relink` and `managed_maintenance_owner_move` requests on managed brains; unmanaged relinks and moves run in `writeDerivedFacts` (`maintenanceTransaction`).
 - `src/core/facts/proposal-supersede.ts` (4): unmanaged `decide` proposal accept and undo run in one `maintenanceTransaction` each; managed brains publish a `decide_proposal` request.
 - `src/core/facts/purge.ts` (3): `purge_fact` rewrites purged pages' bodies, redacts their versions and replaces those versions' change reasons with `[purged]` inside `withCoordinatedWrite` with the purge request's attribution. Its saved-version rewrite (`rewriteVersionBodies`) also removes moved held rows from the saved versions of the holding page they leave (`heldRowsInVersions` in `fence-fact-append.ts`), inside the held-move publication's after-effects, attributed to the move request.
 - `src/core/facts/relink-publish.ts` (2): `relink_facts` request preparer.
@@ -278,6 +280,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/generations/adapters/extracted-facts.ts` (2): the extracted-facts generation's row inserts and retirements (`publishExtractedFacts`, GBRA-161 PR 2) run inside the generation activation's `maintenanceTransaction` (`publish.ts`); its restore runs in the restore runner's (`repair.ts`).
 - `src/core/generations/adapters/fact-rows.ts` (1): putting a fact's recorded before-state back (`restoreFactRow`) runs only inside a generation restore's `maintenanceTransaction` (`repair.ts`, GBRA-161 PR 2).
 - `src/core/generations/fence-evidence.ts` (1): `moveKeptRows` renumbers a kept database-only fact whose row number a fence row now claims (#8819); it runs only inside the fence projection's request publication (`canonical-projections.ts`) and the extract_facts reconcile's write (`maintenanceTransaction` or the managed request's preparer).
+- `src/core/identity/speaker-backfill.ts` (3): `gbrain identity backfill`: a `managed_maintenance_identity_backfill` request on managed brains; unmanaged page versioning, `speaker_owner` frontmatter patching, and `source_session` fact provenance updates run in one `maintenanceTransaction` under the page key.
 - `src/core/import-file.ts` (12): direct markdown, code and image imports, the moved-file rename (`updateSlug`) and the #3694 legacy-hash re-stamp run in `maintenanceTransaction`; managed imports go through the page request preparer.
 - `src/core/minions/handlers/ingest-capture.ts` (1): the capture ingest tombstone soft delete runs in `maintenanceTransaction`.
 - `src/core/output/writer.ts` (4): `BrainWriter.transaction` is a `maintenanceTransaction`, so its pages and timeline rows carry the maintenance principal.
