@@ -10,6 +10,142 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.803.0] - 2026-12-04
+
+**Generate CI-guarded CLI and MCP starter tool references and sync `docs/INSTALL.md` surface counts and keyless commands.**
+
+**Unify `AGENTS.md`, `CLAUDE.md`, and `INSTALL_FOR_AGENTS.md` into a short canonical agent contract and align `llms.txt` with the `stable` channel and current README positioning.**
+
+**Updated the yanked `pin-project-lite` Rust lockfile entry and pinned a narrow gitleaks allowlist for the format-7 shadow-store test fixtures.**
+
+**CI test shard weights now live in GitHub Actions cache and per-run artifacts instead of git commits, and the typecheck runner now clears stale incremental cache and retries cold on a timeout.**
+
+**Release stdin and stream listeners when hardened Git streams settle.**
+
+**CI workflow checks pass again with shellcheck 0.12.0.**
+
+**Trimmed the `starter` MCP tool surface from 44 default-served tools down to 35 pure-memory, discovery, and agent-lane tools, moving household, action-policy, and skill-management operations into opt-in packs loaded through `request_tools`.**
+
+<!-- behavior-change: starter_surface_opt_in_packs_gst4984 -->
+
+### Added
+- Added `scripts/generate-cli-reference.ts` and generated `docs/CLI_REFERENCE.md` directly from `docs/contracts/public-surface.json` (all contracted commands, flags, `--json` fields, config key namespaces, and error exit codes), linked from `docs/README.md` and guarded in `bun run regen:all --check`, `scripts/ci-doc-checks.sh`, and `scripts/run-verify-parallel.sh`.
+- Added `scripts/generate-tool-reference.ts` and curated `scripts/tool-reference-notes.json` to generate `docs/mcp/TOOL_REFERENCE.md` from the live MCP registry (`OPERATION_MANIFEST`, `STARTER_OPS`, `CORE_OPS`, `STARTER_CALLABLE_PARAMS`, `STARTER_PARAM_VALUES`, `STARTER_PARAM_CEILINGS`, and `TOOL_PACKS`) while preserving long-form tool guidance, guarded in `bun run regen:all --check`, `scripts/ci-doc-checks.sh`, and `scripts/run-verify-parallel.sh`.
+- Added unit tests in `test/cli-reference.test.ts` and `test/tool-reference.test.ts` proving deterministic output, complete coverage, and `--check` drift failures.
+
+- Added opt-in MCP tool packs (`household`, `action-policy`, and `skills`) discoverable in `request_tools {}` and loadable per stdio session through `request_tools {"pack":"household"|"action-policy"|"skills"}` without widening the session to the full 198-tool catalog.
+- Updated stdio hidden-tool hints to offer targeted `request_tools {"pack":"..."}` fixes whenever a caller invokes a household, action-policy, or skill-management tool before loading its pack.
+
+### Changed
+- Regenerated `docs/mcp/TOOL_REFERENCE.md` to match the live 35-tool `starter` surface, adding the 5 missing starter tools (`correct`, `entity_timeline`, `find_conflicts`, `memory_conversation_mode`, `mute_notice`), removing 5 stale non-starter entries (`get_skill`, `get_skill_asset`, `list_brain_skillpack`, `list_skills`, `list_write_conflicts`), and documenting the 3 opt-in domain packs (`household`, `action-policy`, `skills`) and live parameter availability.
+- Updated `docs/INSTALL.md` to state the live surface counts (35-tool `starter` with opt-in packs, 25-tool `core`, and 7-tool `verbs`), pass `--no-embed` on the keyless `gbrain import` follow-up, note that `gbrain models doctor` requires configured API keys, and trim redundant prose (-65 lines net).
+
+- Trimmed `AGENTS.md` (30.8 KB to 14.2 KB), `CLAUDE.md` (34.8 KB to 12.2 KB), and `INSTALL_FOR_AGENTS.md` (63.2 KB to 18.5 KB) into one canonical agent contract with contributor deltas in `CLAUDE.md` and detailed runbooks loaded on demand from `docs/`, cutting combined agent-doc size from 128.7 KB (1,891 lines) to 44.9 KB (455 lines) and shrinking `llms-full.txt` from 486.8 KB to 403.1 KB.
+- Aligned the hosted `gbrain.io` setup instructions in `AGENTS.md` and `INSTALL_FOR_AGENTS.md` with `README.md` (`https://gbrain.io/mcp` HTTPS MCP plus optional `gbrain setup <harness> --instructions-only`) and removed the undocumented TerminalWire CLI steps.
+- Updated `scripts/llms-config.ts` to default raw documentation URLs to `INSTALL_RAW_BASE` (`stable` instead of `master`) and match current keyless-first Markdown memory and `0.x` / `#stable` positioning, then regenerated `llms.txt` and `llms-full.txt`.
+- Ratcheted `GBRAIN_CLAUDE_MD_MAX_BYTES` in `scripts/check-key-files-current-state.sh` from 35,000 to 20,000 bytes and added regression tests in `test/build-llms.test.ts` covering `stable` raw URLs, README positioning, hosted setup parity, and agent-doc size budgets.
+
+- Removed the ten generated shard-weight and metadata JSON files from git history, moved rolling shard-weight storage to GitHub Actions cache with per-run frozen artifacts and deterministic uniform cold fallback across the unit, serial, E2E, Postgres arms, and stress workflows, added `scripts/ci-shard-weights.ts` for bounded 5-run median cache updates on `master`, and replaced `scripts/check-weight-coverage.ts` with `scripts/check-no-committed-shard-weights.ts` so generated weight maps cannot return to git.
+- Retired the external nightly shard-weight PR automation so master history no longer receives automated 10,000-line JSON refreshes.
+
+- Trimmed `STARTER_OPS` by moving 14 non-memory tools out of the default `starter` surface (`household_due`, `at_risk`, `policy_check`, `log_action`, `get_action`, `list_skills`, `get_skill`, `list_brain_skillpack`, `get_skill_asset`, `put_skill`, `delete_skill`, `join_brain`, `sync_brain_skills`, and `leave_brain`), lowering fresh keyless `gbrain serve --surface starter` overhead from 24,479 model-visible chars (5,576 tokens) to 18,745 chars (4,280 tokens) while keeping `verbs ⊂ core ⊂ starter ⊂ full` and leaving `full` unchanged.
+- Tightened the starter schema-budget ceilings in `test/mcp-schema-budget.test.ts` to lock in the reduced footprint and updated `gbrain skillpack scaffold --stub` preflight warnings for `starter`.
+
+### Fixed
+- Updated `pin-project-lite` from the yanked `0.2.17` release to `0.2.19` in `rust/Cargo.lock` so `cargo deny --locked check advisories` passes in the Rust engine CI workflow.
+- Added a narrow `.gitleaks.toml` allowlist rule pinned to the exact synthetic `shared_skill_state.token_secret` record in the committed format-7 binary `redb` test fixtures (`test/fixtures/shadow-format7-seed/records.redb` and `test/fixtures/shadow-format7-seed/snapshot/records.redb`) so worktree secret scans pass without suppressing any other credential at those paths.
+
+- `scripts/ci-typecheck.sh` now treats a warm incremental `tsc` timeout (exit 124) the same as a warm abort (exit >128) by deleting `node_modules/.cache/gbrain-typecheck.tsbuildinfo` and retrying once cold, while leaving normal type errors (exit 1 or 2) untouched and avoiding a second retry if the cold run itself times out.
+
+- `hardenedGitStream` now clears its `stdin` reference on handoff, uses a module-level error handler and synchronous fast path for string and `Buffer` inputs, aborts iterable `drain` backpressure waits, destroys `child.stdin`, and detaches child and stdout listeners on settle (keeping a closure-free error handler on the child process) so a transiently pinned subprocess or stream cannot retain string, `Buffer`, or sync-iterable caller payloads.
+- `test/hardened-git-held-chunk-gbra133.test.ts` and `test/sync-tree-reuse-gbra133.test.ts` now retry `collected()` up to ten times within a 1.5-second elapsed cap (well below the five-second idle timer and ten-minute reuse expiry) so transient JavaScriptCore background `JITWorkList` compilations under shard load do not flake WeakRef assertions, and `test/hardened-git-held-chunk-gbra133.test.ts` adds a deterministic regression test proving `stdin` release and listener detachment while `ChildProcess` remains reachable.
+
+- Pull requests that change a workflow file no longer fail Actionlint on 13 new shellcheck 0.12.0 warnings in the heavy-test, scale-tier and main test workflows. The scripts do the same work; only the shell forms changed (`cp -R`, and `grep` reading a here-string or process substitution instead of a pipe).
+
+## [0.60.802.0] - 2026-12-04
+
+**Move internal working artifacts out of `docs/`, archive the 926 KB `TODOS.md` backlog, and add a one-screen `docs/README.md` map.**
+
+**Prevent post-close idle timer leaks in hardened Git streams and fix held-chunk GC test flake.**
+
+**Accept fact_id on the forget MCP tool and string arrays on context_pack and delta entities.**
+
+### Changed
+- Moved 1,210 internal working-artifact files (about 253,000 text lines and one archive) from `docs/eval/`, `docs/designs/`, `docs/research/`, `docs/test-audit/`, `docs/fix-wave-notes/`, `docs/plans/`, `docs/superpowers/`, `docs/incidents/`, `docs/issues/`, `docs/proposals/`, and `docs/v0.38-smoke-test-report.md` into `internal/docs/` while leaving only the three CI-pinned or error-registry-pinned files (`docs/test-audit/2026-10-04/expected-deltas.tsv`, `docs/designs/BELIEF_LEDGER.md`, and `docs/designs/GIT_CANONICAL_MEMORY.md`) in place for follow-up waves.
+- Added an internal-artifact exclusion guard in `scripts/build-llms.ts` so `llms.txt` and `llms-full.txt` never include moved internal artifacts, updated doc cross-links and repo guards to point at `internal/docs/`, and indexed `docs/README.md` in `llms.txt`.
+- Archived the 10,190-line (926 KB) historical `TODOS.md` backlog to `internal/archive/TODOS.md` and replaced root `TODOS.md` with a short pointer retaining only the two CI-pinned active items.
+- Added `docs/README.md` as a one-screen documentation map with reading orders for new users, agent and MCP setup, operators, and contributors.
+
+### Fixed
+- `hardenedGitStream` no longer arms a five-second exited-stdout idle timer or resumes stdout when a held chunk resolves after the stream has already settled, preventing post-close retention of the stream closure.
+- `test/hardened-git-held-chunk-gbra133.test.ts` now runs full garbage collection from a fresh `setTimeout(..., 0)` callback once async continuation frames have returned so JavaScriptCore conservative stack scanning cannot pin the last read, and adds a regression test asserting zero post-close idle timers and prompt scope release.
+
+- The `forget` MCP tool now accepts `fact_id` alongside the legacy `id` alias so callers can pass the `fact_id` returned by `recall` directly, rejecting missing or conflicting ids with `invalid_params` while preserving `id` callers and `request_id` replay equivalence.
+- The `context_pack` and `delta` MCP tools now accept `entities` as either a string array or a comma-separated string, advertising both shapes via property-level `anyOf` in JSON Schema, trimming whitespace, dropping empty items, preserving commas inside array elements, and rejecting non-string elements cleanly with `invalid_params`.
+- `gbrain context-pack --entities` now also accepts JSON string arrays alongside comma-separated strings.
+
+<!-- behavior-change: mcp_param_naming_gst4960 -->
+
+## [0.60.801.0] - 2026-12-04
+
+**Split ENGINES, error-codes, and repair guides into short user pages plus reference docs, and fix engine-kind drift, DESIGN.md, and dead links.**
+
+<!-- behavior-change: lean_mcp_payloads_default_gst4959 -->
+**Remote MCP tool responses now default to lean payloads with full diagnostic metadata behind an explicit include_meta opt-in.**
+
+**Prevent and detect duplicate stale pages across `gbrain import` and `gbrain sources add` / `sync`, and show the source on every search, query, and recall hit.**
+
+**Operator-authored Markdown meeting notes are no longer labelled `[quoted transcript]` in search or fenced as third-party transcripts.**
+
+<!-- behavior-change: request_tools_compact_catalog_gst4958 -->
+**Make `request_tools {}` return concise area summaries and tool names by default, cutting the default stdio catalog from 30.6K to 7.1K characters.**
+
+**Temporal history retrieval now closes inline self-corrections and routes historical employer, leadership, and scoped queries to dated facts.**
+
+**Keep untracked directories under enclosing Git repositories scoped to themselves on `gbrain sources add --force`, allow classic brains to run read-only `gbrain import` on another brain's managed directory, and name the blocking ownership marker on cross-brain `sources add` refusals.**
+
+<!-- behavior-change: sources_add_owner_marker_gst4933 -->
+
+**Update the README for keyless clarity, backlinks, status, benchmark provenance, and vendor comparisons, and add a CI guard blocking README line growth on feature PRs.**
+
+### Changed
+- Split `docs/ENGINES.md`, `docs/guides/error-codes.md`, and `docs/guides/repair.md` into short user-facing guides backed by `docs/reference/engines-internals.md`, `docs/reference/error-codes-catalog.md` (generated by `bun run build:error-codes`), and `docs/reference/repair-runbook.md`, preserving every existing `docs/ENGINES.md#...`, `docs/guides/error-codes.md#...`, and `docs/guides/repair.md#...` anchor and shrinking `llms-full.txt` by 227 KB.
+- Update `docs/ENGINES.md` to reflect all three engine kinds at HEAD (`'pglite' | 'postgres' | 'rust'`, noting that `RustEngine` is experimental and off by default), and reconcile `DESIGN.md` with current `admin/` tokens, components, and utility-tier voice gate settings.
+
+- Lean remote MCP responses omit routine diagnostic metadata by default across MCP tools, including retrieval stage timings, happy-path delivery and projection status, current source freshness, unbound single-user access metadata, and ride-along hot memory, while preserving every active degradation, non-current source freshness, CRAG escalation, safety, trust, room, access-control, paging, and citation locator field.
+- Lean remote entity cards keep core identity, summary, edges, counts, facts, records, trust markers, and degraded coverage while moving referenced_by previews, edge context snippets, alias guidance, aka sources, and identity excerpts behind include_meta, and batch entity names next hints carry include_meta and explicit source pins for remote callers.
+- Added the include_meta boolean parameter on entity, search, query, and recall across verbs, starter, and full surfaces to restore full cards and diagnostics without turning on hot memory, while request-level _meta.include_meta and _meta.hot_memory control hot memory opt-in and opt-out across any remote MCP call without affecting write idempotency digests.
+
+- `request_tools {}` now groups visible tools by area with a one-line summary per area and plain tool-name arrays instead of repeating per-tool description objects across all 217 tools, dropping default stdio `gbrain serve` discovery output on a fresh keyless brain from 30,593 characters (6,963 tokens) to 7,089 characters (1,590 tokens) and CLI `gbrain call request_tools '{}'` output from 43,679 to 10,944 characters.
+- Added optional `area` and `detail` (`summary` or `full`) parameters to `request_tools` so callers can drill into per-tool one-line summaries for a single area or opt into the full per-tool catalog while keeping `tools` schema fetch, `surface` widening, anti-enumeration guards, and the starter schema budget intact.
+- Hardened the remote stdio bridge catalog filter for narrow non-widenable sessions, preserved legacy `{name, one_line}` default responses for un-upgraded `gbrain-stdio-bridge` clients during rolling upgrades via `X-Gbrain-Client`, and guarded Levenshtein typo lookup against oversized inputs.
+
+- Demonstrate `gbrain backlinks` in the README quickstart, clarify that the default keyless brain retrieves and cites while synthesis needs a connected agent or chat key, split the opening sentence and move engine details into the quickstart table, add the `0.x` / `#stable` / experimental Rust status line, list benchmark build versions and caveats under the benchmark table, and add a memory products row (Mem0, Zep, Letta) referencing `docs/proof.md`.
+- Add `scripts/check-readme-append.ts` (`check:readme-append`) to verify and doc checks so PRs cannot append lines to `README.md` without an explicit `readme-edit` opt-in, and remove the stale README feature-naming rule from `CLAUDE.md`.
+
+### Fixed
+- Fix dead relative markdown links in `docs/GBRAIN_RECOMMENDED_SCHEMA.md` (`[Open in Gmail](link)`) and `docs/guides/repair.md` (unquoted `[redacted](ABS)`, moved to `docs/reference/repair-runbook.md`).
+
+- Refuse `gbrain sources add <id> --path <dir>` with `overlapping_path` when live pages from that directory already exist in another source from a prior `gbrain import`, unless the earlier copies were deleted or `--force` is passed (with a warning and `duplicate_import` details).
+- Warn after `gbrain sync` when a synced source overlaps live pages in an earlier imported or unsynced `default` source.
+- Prefer fresher actively synced twins over stale unsynced `default` copies in unqualified `get_page`, `search`, `query`, and keyless `recall` while preserving explicit `--source` pins, newer edits made directly on `default`, and remote private-page access rules.
+- Include federated sources in unqualified CLI `gbrain recall --query` and display `[source_id]` on every CLI `search`, `query`, `search --explain`, and `recall` hit.
+
+<!-- behavior-change: duplicate_import_and_search_source_gst4957 -->
+
+- Exempted verified operator-authored `meeting` Markdown notes at owner trust tier from the `[quoted transcript]` CLI prefix and `quoted: "transcript"` excerpt fence across search, query, recall, evidence delivery, page, chunk, timeline, tag, history, and think reads.
+- Kept fail-closed transcript quoting and tool-call neutralization intact for connector-ingested meetings, Google Calendar events, call imports, guest or low-tier pages, inline untrusted fence blocks, and any meeting page containing speaker turns, transcript headings, or subtitle cues.
+
+<!-- behavior-change: operator_meeting_notes_not_quoted_transcript -->
+
+- Verbatim self-corrections like `Scratch Acme Example, that was my mistake;` now trigger the slot change cue so prior stints close cleanly instead of remaining open alongside the replacement value.
+- Point-in-time employer questions such as `Where did Alice Example work in 2024?`, epistemic leadership queries such as `Who did I think led Project Quartz?`, and historical `Who ran ...` queries now route into dated slot history without falling out under distractor facts.
+- Leadership queries using `in charge of` now narrow to explicit department scopes when named while preserving companywide history across date and relative-duration phrases, and unslotted dated fact cues avoid false matches on passive venue `being held` phrasing, vendor supply subjects, and hyphenated `-led` compound adjectives.
+
+- Stopped `localRoot`, `claimWorktree`, `claimedWorktreeRoot`, and plain-directory `gbrain sync` from hoisting a newly added untracked subdirectory under an enclosing Git repository (such as a dotfiles `$HOME`) to the enclosing repository root, while keeping existing hoisted bindings idempotent on re-claim and stopping `gbrain sources refresh` from fast-forwarding an enclosing repository outside the bound worktree.
+- Allowed classic and `--db-only` brains to run read-only `gbrain import <dir>` on a directory marked by another brain when every covering ownership and managed marker verifies as a foreign `brain_id` and this brain has no overlapping registered `local_path`, while keeping legacy filesystem writes and unverified, overlapping, or same-brain markers refused with `writer_coordinator_required`.
+- Enriched local `gbrain sources add` and `gbrain sources writer claim` (and dry-run) cross-brain refusals with detail `foreign_ownership_marker` naming the blocking parent reservation (`.gbrain-owner-<sha256>.json`) and stamp paths, the owning `brain_id`, and safe exits (`gbrain import`, deactivating the live owner, or removing the named markers only after confirming the owning brain is retired) while keeping remote `automaticClaim` refusals path-free.
+
 ## [0.60.800.0] - 2026-12-03
 
 **Added a 25-tool `core` MCP memory surface (<5K tokens), switched `gbrain setup codex` to default to `core` instead of `full`, and added a stderr warning when bare `gbrain serve` defaults to `full`.**
