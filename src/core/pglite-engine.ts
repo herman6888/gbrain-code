@@ -1038,17 +1038,15 @@ export class PGLiteEngine implements BrainEngine {
           ...embedded,
         }),
       ));
-      // Snapshot parity: dumpDataDir bakes the BUILD process's TimeZone into
-      // the cluster defaults (date-dependent tests failed only in the evening,
-      // only under the snapshot) and the BUILD time into the seeded sources'
-      // created_at (a CI-cached snapshot over an hour old made every fresh
-      // test brain fail the behavior_changes fresh-install grace, which reads
-      // MIN(sources.created_at)). Pin the RUNTIME zone and stamp now(), so
-      // restored engines behave like cold ones (bun test pins TZ=UTC).
+      // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
+      // created_at, and persistence_brain.brain_id into the tar. Re-pin the
+      // runtime zone, stamp created_at = now(), and roll a fresh brain_id so
+      // restored engines match cold init and never collide on local-writer files.
       if (this._snapshotLoaded && this._db) {
         const runtimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
         await this._db.query(`SELECT set_config('TimeZone', $1, false)`, [runtimeZone]);
         await this._db.query(`UPDATE sources SET created_at = now()`);
+        await this._db.query(`UPDATE persistence_brain SET brain_id = $1::uuid WHERE singleton = 1`, [crypto.randomUUID()]);
       }
       // Healthy open: close any repair episode left open by a prior failed
       // attempt (red-team: episodes otherwise stayed open forever — doctor
@@ -1695,6 +1693,9 @@ export class PGLiteEngine implements BrainEngine {
   listLocalPathSources() { return sourcesImpl.listLocalPathSources(this); }
   listSourceRoutingRows() { return sourcesImpl.listSourceRoutingRows(this); }
   countDefaultSourceSplit() { return sourcesImpl.countDefaultSourceSplit(this); }
+  listImportOriginDirs(excludeSourceId: string) { return sourcesImpl.listImportOriginDirs(this, excludeSourceId); }
+  sampleImportedDirSlugs(sourceId: string, dirUris: string[]) { return sourcesImpl.sampleImportedDirSlugs(this, sourceId, dirUris); }
+  sampleDefaultHashTwinSlugs(targetSourceId: string) { return sourcesImpl.sampleDefaultHashTwinSlugs(this, targetSourceId); }
   readSourceRow(sourceId: string) { return sourcesImpl.readSourceRow(this, sourceId); }
   markSourceSynced(sourceId: string) { return sourcesImpl.markSourceSynced(this.engineSql, sourceId); }
   readFolderAccess(readers: readonly string[]) { return accessControlImpl.readFolderAccess(this, readers); }
@@ -2158,6 +2159,8 @@ export class PGLiteEngine implements BrainEngine {
   async supersedingPageSlugs(pageIds: number[], policy?: PageReadPolicy) { return searchReadsImpl.supersedingPageSlugs(this.searchRead, pageIds, policy); }
   async aliasCanonicalRefs(refs: Array<{ slug: string; source_id: string }>, policy?: PageReadPolicy) { return searchReadsImpl.aliasCanonicalRefs(this.searchRead, refs, policy); }
   async pageCollapseFacts(ids: number[], bodyIds: number[]) { return searchReadsImpl.pageCollapseFacts(this.searchRead, ids, bodyIds); }
+  async readPageTwinCandidates(slug: string, opts?: { sourceIds?: readonly string[]; excludePrivate?: boolean }) { return searchReadsImpl.readPageTwinCandidates(this.searchRead, slug, opts); }
+  async readPageTwinMeta(ids: readonly number[]) { return searchReadsImpl.readPageTwinMeta(this.searchRead, ids); }
   async slugsEndingIn(sourceId: string, word: string) { return searchReadsImpl.slugsEndingIn(this.searchRead, sourceId, word); }
   async generatedPagesIn(ids: number[]) { return searchReadsImpl.generatedPagesIn(this.searchRead, ids); }
   async livePageIdsAt(refs: Array<{ slug: string; source_id: string }>) { return searchReadsImpl.livePageIdsAt(this.searchRead, refs); }
