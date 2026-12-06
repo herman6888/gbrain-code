@@ -1180,11 +1180,8 @@ export async function runPhaseExtractAtoms(
     // item, so a quote can only verify against text the model actually saw.
     // #6503: a cut item is extracted once from its head and gets a partial
     // disposition instead of a completion stamp (extract-atoms-input.ts).
-<<<<<<< HEAD
     const input = extractAtomsInput(item, maxInputChars, item.kind === 'page' ? (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored : null);
     const { promptContent } = input;
-=======
->>>>>>> v0.60.786.0
     let origin: AtomOrigin | null = null;
     // Local fork patch (#6503): oversized items are windowed with overlap
     // instead of truncated at the cap; a one-window item keeps the old path
