@@ -59,7 +59,7 @@ import {
 } from './query-cache.ts';
 import { normalizePaging, resolveHybridRequest } from './hybrid/request.ts';
 import { prepareSemanticCache, resolveCacheSearchMode, semanticCacheSkipped, serveSemanticCacheHit } from './hybrid/cache-stages.ts';
-import { buildPostFusionOpts, joinVectorSide, resolveEarlyModality, runLexicalAndRelational, startVectorSide } from './hybrid/arms.ts';
+import { buildPostFusionOpts, joinVectorSide, resolveEarlyModality, resolveModalityAndQueries, runLexicalAndRelational, startVectorSide } from './hybrid/arms.ts';
 import { searchVectorFallback, searchWithoutEmbeddings } from './hybrid/keyword-only.ts';
 import { factEmbeddingDisabled } from '../embedding-disabled.ts';
 import { capSessionPool, collapsePool, expandStructuralNeighbors, finalizeHybridResults, fuseArms, rerankAndPin, sizeReturnPool } from './hybrid/rank.ts';
@@ -1145,8 +1145,11 @@ export async function hybridSearch(
   // vector-arm query embedding without the gateway, so provider
   // availability is irrelevant — skip the keyword-only short-circuit.
   const keywordOnly = opts?.decide?.keywordOnly || (!opts?.queryEmbedFn && (opts?._embeddingOptedOut || !isAvailable('embedding', providerProbe)) && !willTryMultimodal);
-  const vectorSide = keywordOnly ? null : startVectorSide(req, multimodalProviderProbe ?? cfgForColumn?.embedding_multimodal_model ?? 'voyage:voyage-multimodal-3');
-  const { lexical, relationalList } = await runLexicalAndRelational(req, earlyModality, vectorSide);
+  const mmProbe = multimodalProviderProbe ?? cfgForColumn?.embedding_multimodal_model ?? 'voyage:voyage-multimodal-3';
+  const preModality = !keywordOnly && resolvedMode.subquery_fusion === 'max_rrf' && resolvedMode.expansion && Boolean(opts?.expandFn) && earlyModality !== 'image'
+    ? await resolveModalityAndQueries(req) : undefined;
+  const vectorSide = keywordOnly ? null : startVectorSide(req, mmProbe, preModality);
+  const { lexical, relationalList } = await runLexicalAndRelational(req, earlyModality, vectorSide, preModality?.queries);
   const postFusionOpts = buildPostFusionOpts(req);
   if (!vectorSide) {
     return timer.stage('post_fusion', () => searchWithoutEmbeddings(req, lexical, relationalList, postFusionOpts, providerProbe));
@@ -1158,8 +1161,9 @@ export async function hybridSearch(
     return timer.stage('post_fusion', () => searchVectorFallback(req, lexical, relationalList, postFusionOpts));
   }
 
-  const { fused, relaxedDropped, keywordArmConfidence, metadataBoostGate } = await timer.stage('fuse', () => fuseArms(req, {
-    vectorArms, keywordResults: lexical.keywordResults, titleResults: lexical.titleResults, relationalList,
+  const { fused, relaxedDropped, keywordArmConfidence, metadataBoostGate, subqueryCandidates } = await timer.stage('fuse', () => fuseArms(req, {
+    vectorArms, keywordResults: lexical.keywordResults, titleResults: lexical.titleResults,
+    subqueryKeywordArms: lexical.subqueryKeywordArms, relationalList,
     effectiveModality, queryEmbedding, imageQueryEmbedding, unifiedDone, postFusionOpts,
   }));
   const dedupOpts = await timer.stage('post_fusion', () => expandStructuralNeighbors(req, fused));
@@ -1181,7 +1185,7 @@ export async function hybridSearch(
   }
 
   const { rerankPinned, relationalRerankPin, rerankGate, identityLookups } = await timer.stage('rerank', () => rerankAndPin(req, deduped, relationalList, effectiveModality, {
-    exactLookupOpts: lexical.exactLookupOpts, multimodal: effectiveModality !== 'text' || unifiedDone,
+    exactLookupOpts: lexical.exactLookupOpts, multimodal: effectiveModality !== 'text' || unifiedDone, subqueryCandidates,
   }));
   opts?.explainTarget?.observe('reranked', rerankPinned);
   // Fork extension (auto time scope): explicit time cue in the query softly
