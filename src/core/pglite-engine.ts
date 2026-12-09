@@ -1886,7 +1886,7 @@ export class PGLiteEngine implements BrainEngine {
     // CJK ranks with queryExpression (pins $1); pushing the rankQuery/
     // orFallback param without referencing it trips Postgres 42P08
     // "could not determine data type of parameter" — skip for CJK.
-    const rankIdx = cjkQuery ? 0 : opts?.rankQuery ? params.push(opts.rankQuery) - 1 : opts?.orFallback ? params.push(params[0]) - 1 : 0;
+    const rankIdx = cjkQuery ? 0 : opts?.rankQuery ? params.push(opts.rankQuery) - 1 : (opts?.orFallback || opts?.recallProbes) ? params.push(params[0]) - 1 : 0;
     const rankParam = `$${rankIdx + 1}`;
 
     const keywordSql =
@@ -1933,7 +1933,7 @@ export class PGLiteEngine implements BrainEngine {
     // the strict-AND contract. #7491: the identifier probe and the
     // relaxed-row tag (#3617 follow-up) live in search/keyword-identifier-probe.ts.
     const run = async (matchQuery: string, rankQuery: string) => (await this.db.query(keywordSql, params.map((v, i) => i === 0 ? matchQuery : i === rankIdx && !opts?.rankQuery ? rankQuery : v))).rows as Record<string, unknown>[];
-    return keywordArmRows({ query, strict: strict as Record<string, unknown>[], orFallback: opts?.orFallback, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult, runProbe: run, onIncomplete: opts?.onKeywordIncomplete,
+    return keywordArmRows({ query, strict: strict as Record<string, unknown>[], orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult, runProbe: run, onIncomplete: opts?.onKeywordIncomplete,
       runHandles: handles => keywordPagesImpl.searchHandlePages(async (read) => read(scopedRead(this.engineSql)), query, handles, opts, limit, {}),
       runRelaxed: async orQuery => rankOrFallbackByRarity({ query, rows: await run(orQuery, orQuery), limit, offset, runRare: q => run(q, orQuery),
         readTermPages: async terms => (await this.db.query(rareTermPagesSql(ftsLang), [terms, RARE_TERM_CHUNK_CAP])).rows as RareTermPages[] }) }).finally(settle);
