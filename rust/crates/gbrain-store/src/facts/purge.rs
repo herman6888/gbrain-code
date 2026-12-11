@@ -20,8 +20,7 @@ use super::embedding::{cosine_distance, float4_out};
 use super::privacy::PrivacyPolicy;
 use super::{
     AUDIT_ROW_SOURCES, FactRecord, OwnerOnlyCache, ROW, bigint, count_arg, fact_by_number,
-    fact_fingerprint, hidden_by_policy, invalid, opt_time, page_rows, real, rows_under,
-    source_rows, write_fact,
+    hidden_by_policy, invalid, opt_time, page_rows, real, rows_under, source_rows, write_fact,
 };
 use crate::Store;
 use crate::env::iso;
@@ -30,6 +29,7 @@ use crate::keys;
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::read_page;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::trust::withdrawals::withdrawals_of;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -246,10 +246,11 @@ impl Store {
     pub fn count_fact_fingerprint_leftovers(&self, q: &FactScopeArgs) -> Result<u64> {
         q.check("countFactFingerprintLeftovers")?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let all = q.subject == "*";
         let mut n = 0;
         for row in source_rows(&*read, &q.source_id)? {
-            if fact_fingerprint(&row.fact) != q.fact_hash || outcome_marker(&row) {
+            if matcher.current(&row.fact) != q.fact_hash || outcome_marker(&row) {
                 continue;
             }
             let other_subject = !all && row.entity_slug.as_deref().is_some_and(|e| e != q.subject);
@@ -298,7 +299,7 @@ impl Store {
             "fact": row.fact,
             "entity_slug": row.entity_slug,
             "source_markdown_slug": row.source_markdown_slug,
-            "fact_hash": fact_fingerprint(&row.fact),
+            "fact_hash": WithdrawalMatcher::load(&*read)?.current(&row.fact),
             "embedding": row.embedding.as_deref().map(vector_text),
             "embedding_model": row.embedding_model,
         }))
@@ -310,10 +311,11 @@ impl Store {
     pub fn plan_fact_purge_ids(&self, q: &FactScopeArgs) -> Result<Vec<Value>> {
         q.check("planFactPurgeIds")?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let mut ids = Vec::new();
         for row in source_rows(&*read, &q.source_id)? {
             if row.visibility != q.visibility
-                || fact_fingerprint(&row.fact) != q.fact_hash
+                || matcher.current(&row.fact) != q.fact_hash
                 || outcome_marker(&row)
             {
                 continue;
@@ -475,7 +477,8 @@ impl Store {
         no_nul(OP, &[("sourceId", &q.source_id), ("fact", &q.fact)])?;
         let read = self.read()?;
         let now = self.env.now_micros();
-        let hash = fact_fingerprint(&q.fact);
+        let matcher = WithdrawalMatcher::load(&*read)?;
+        let hash = matcher.current(&q.fact);
         let page = q.page_slug.as_deref();
         let mut found: Option<FactRecord> = None;
         let mut owner_only = OwnerOnlyCache::default();
@@ -492,7 +495,7 @@ impl Store {
                     .as_ref()
                     .is_none_or(|who| row.attributed_to.as_ref().is_none_or(|a| a == who))
                 && fits_page
-                && fact_fingerprint(&row.fact) == hash
+                && matcher.current(&row.fact) == hash
                 && found.as_ref().is_none_or(|best| {
                     if q.newest {
                         row.id > best.id
@@ -584,10 +587,11 @@ impl Store {
     pub fn list_withdrawal_slugs(&self, q: &FactScopeArgs) -> Result<Vec<Value>> {
         q.check("listWithdrawalSlugs")?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let mut slugs = BTreeSet::new();
         for row in source_rows(&*read, &q.source_id)? {
             if row.visibility != q.visibility
-                || fact_fingerprint(&row.fact) != q.fact_hash
+                || matcher.current(&row.fact) != q.fact_hash
                 || row.expired_at_us.is_some()
             {
                 continue;
@@ -624,14 +628,15 @@ impl Store {
             ],
         )?;
         let now = self.env.now_micros();
-        let hash = fact_fingerprint(&q.fact);
         let trust = &self.write_trust()?;
         self.write(|tx| {
+            let matcher = WithdrawalMatcher::load(tx)?;
+            let hash = matcher.current(&q.fact);
             let mut expired = Vec::new();
             for old in source_rows(tx, &q.source_id)? {
                 if old.visibility != q.visibility
                     || old.expired_at_us.is_some()
-                    || fact_fingerprint(&old.fact) != hash
+                    || matcher.current(&old.fact) != hash
                     || !withdrawal_covers(tx, &old, &q.subject)?
                 {
                     continue;
@@ -651,11 +656,23 @@ impl Store {
 /// The earliest withdrawal `gbrain_preserve_fact_withdrawal` finds for `row`, as the time it was
 /// made: a withdrawal of the same source and visibility, with one of the claim's fingerprints (its
 /// v1 fingerprint and the hashes a Postgres primary on `en_US.utf8` stored and a shadow seed copied
-/// included: [`withdrawals_of`]), and a subject that reaches the row. A row on a member page (`memory/members/..`)
-/// matches only that page's own withdrawals (GST-2346); any other row matches subject `*`, its
-/// entity, or, on an unbacked name key, any subject but an owned memory page (GBRA-574).
+/// included: [`withdrawals_of`]), and a subject that covers the row ([`earliest_covering`]).
 pub(crate) fn earliest_withdrawal(read: &dyn KvRead, row: &FactRecord) -> Result<Option<i64>> {
     let ledger = withdrawals_of(read, &row.source_id, &row.visibility, &row.fact)?;
+    earliest_covering(read, row, &ledger)
+}
+
+/// The earliest time of the `(subject, withdrawn_at)` withdrawals of `row`'s claim whose subject covers
+/// `row`, forget's one rule (`withdrawalCoversRowSql`, src/core/facts/withdrawal-schema.ts): a row on a
+/// member page (`memory/members/..`) only by that page's own withdrawals (GST-2346); any other row as
+/// [`withdrawal_covers`] says. The insert guard ([`earliest_withdrawal`]) reads it, and so does
+/// `embed_backfill.rs` `embedding_withdrawn`, the check behind doctor's stale-embedding count and the
+/// stale-fact census, batch and install.
+pub(crate) fn earliest_covering(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    ledger: &[(String, i64)],
+) -> Result<Option<i64>> {
     if ledger.is_empty() {
         return Ok(None);
     }
@@ -664,34 +681,33 @@ pub(crate) fn earliest_withdrawal(read: &dyn KvRead, row: &FactRecord) -> Result
         .as_deref()
         .filter(|s| s.starts_with(MEMBER_PAGE_PREFIX));
     let unbacked = member.is_none() && unbacked(read, row)?;
-    let mut earliest: Option<i64> = None;
-    for (subject, at) in ledger {
-        let covers = match member {
+    Ok(ledger
+        .iter()
+        .filter(|(subject, _)| match member {
             Some(slug) => subject == slug,
-            None => {
-                subject == "*"
-                    || row.entity_slug.as_deref() == Some(subject.as_str())
-                    || (unbacked && !owned_memory_subject(&subject))
-            }
-        };
-        if covers {
-            earliest = Some(earliest.map_or(at, |e| e.min(at)));
-        }
-    }
-    Ok(earliest)
+            None => reaches(row, subject, unbacked),
+        })
+        .map(|(_, at)| *at)
+        .min())
 }
 
-/// A withdrawal under `subject` reaches `row`: every subject, the row's entity, an unbacked name
-/// key (unless the subject is an owned memory page), or the owned memory page the row sits on.
+/// A withdrawal under `subject` reaches `row` (`withdrawalReachedRowSql`): every subject, the row's
+/// entity, an unbacked name key (unless the subject is an owned memory page), or the owned memory page
+/// the row sits on.
 pub(super) fn withdrawal_covers(
     read: &dyn KvRead,
     row: &FactRecord,
     subject: &str,
 ) -> Result<bool> {
-    Ok(subject == "*"
+    Ok(reaches(row, subject, false) || (!owned_memory_subject(subject) && unbacked(read, row)?))
+}
+
+/// [`withdrawal_covers`] with `unbacked`, the row's [`unbacked`] test, already read.
+fn reaches(row: &FactRecord, subject: &str, unbacked: bool) -> bool {
+    subject == "*"
         || row.entity_slug.as_deref() == Some(subject)
-        || (unbacked(read, row)? && !owned_memory_subject(subject))
-        || (row.on_owned_memory_page() && row.source_markdown_slug.as_deref() == Some(subject)))
+        || (unbacked && !owned_memory_subject(subject))
+        || (row.on_owned_memory_page() && row.source_markdown_slug.as_deref() == Some(subject))
 }
 
 #[cfg(test)]

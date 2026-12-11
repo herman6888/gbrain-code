@@ -8,13 +8,15 @@
 //!   extractor-facts' resume check, its page read and its restore.
 //! - `moveFactClaimDates(sourceId, rows)`: fact-claim-dates' database-only move.
 //! - `readSourceCloneRow(sourceId)`: the url-clone check's source row.
+//! - `lockApprovedFacts`, `expireApprovedFacts`: purged-page-facts' apply lock (validation only: the store's
+//!   write transaction serializes its writers, so no row lock) and its expiry.
 //!
 //! Each write reads the rows the statement's `WHERE` names and saves the changed ones through [`write_fact`], so the
 //! trust stamp, the withdrawal guard, the purge guard and the unique indexes run as they do for the `UPDATE`. `now()` is
 //! the store's clock, read once per call. Texts compare by bytes.
 
 use super::captured::{id_set, named_rows};
-use super::{bigint, entity_rows, fact_fingerprint, read_fact, source_rows, write_fact};
+use super::{bigint, entity_rows, read_fact, source_rows, write_fact};
 use crate::Store;
 use crate::env::iso;
 use crate::error::{Result, StoreError};
@@ -24,6 +26,7 @@ use crate::persistence::all_requests;
 use crate::persistence::projection_queue::parse_timestamptz;
 use crate::sources::read_source;
 use crate::timeline_queries::jsonb_field_text;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -175,6 +178,7 @@ impl Store {
         no_nul(OP, &[("sourceId", a.source_id.as_str())])?;
         let ids = id_set(OP, &a.ids)?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let now = self.env.now_micros();
         Ok(named_rows(&*read, &a.source_id, &ids)?
             .into_iter()
@@ -183,7 +187,7 @@ impl Store {
                     && r.expired_at_us.is_none()
                     && r.valid_until_us.is_none_or(|u| u > now)
                     && r.superseded_by.is_none()
-                    && &fact_fingerprint(&r.fact) == fingerprint
+                    && &matcher.current(&r.fact) == fingerprint
             })
             .map(|r| {
                 json!({ "id": r.id, "entity_slug": r.entity_slug, "row_num": r.row_num,
@@ -212,12 +216,13 @@ impl Store {
             if !kept_live {
                 return Ok(Vec::new());
             }
+            let matcher = WithdrawalMatcher::load(&*tx)?;
             let mut changed = Vec::new();
             for old in named_rows(&*tx, &a.source_id, &ids)? {
                 if old.expired_at_us.is_some()
                     || old.superseded_by.is_some()
                     || &old.visibility != visibility
-                    || &fact_fingerprint(&old.fact) != fingerprint
+                    || &matcher.current(&old.fact) != fingerprint
                 {
                     continue;
                 }
@@ -399,6 +404,21 @@ impl Store {
             }
             Ok(moved)
         })
+    }
+
+    /// `lockApprovedFacts(sourceId, ids)`: validates the named fact ids and answers. The store's write
+    /// transaction already serializes writers against the source, so unlike the SQL arms' `SELECT …
+    /// FOR UPDATE` this holds no row lock; the ids must be safe integers and the list non-empty.
+    pub fn lock_approved_facts(&self, a: &DuplicateArgs) -> Result<()> {
+        const OP: &str = "lockApprovedFacts";
+        no_nul(OP, &[("sourceId", a.source_id.as_str())])?;
+        if a.ids.is_empty() {
+            return Err(StoreError::invalid(format!(
+                "{OP}: the fact id list is empty"
+            )));
+        }
+        id_set(OP, &a.ids)?;
+        Ok(())
     }
 
     /// `expireApprovedFacts(sourceId, ids)`: expires each named unexpired fact of the source and clears its `row_num`.

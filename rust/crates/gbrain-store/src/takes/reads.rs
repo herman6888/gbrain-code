@@ -23,7 +23,7 @@
 use super::*;
 use crate::cli_reads::pg_text::jsonb_value;
 use crate::env::{civil_from_days, days_from_civil};
-use crate::facts::{PrivacyPolicy, fact_fingerprint, read_fact};
+use crate::facts::{PrivacyPolicy, read_fact};
 use crate::timeline::parse_date;
 use crate::timeline_queries::timestamptz_text;
 
@@ -249,6 +249,7 @@ impl Store {
                 consolidated.insert(into);
             }
         }
+        let matcher = crate::trust::fingerprint::WithdrawalMatcher::load(&*read)?;
         let mut pages = PageCache::new(&*read);
         let mut out = Vec::new();
         for take in all_takes(&*read)? {
@@ -259,7 +260,7 @@ impl Store {
                 continue;
             }
             let named = i64::try_from(take.id).is_ok_and(|id| consolidated.contains(&id));
-            let echoed = fact_fingerprint(&take.claim) == input.fact_hash
+            let echoed = matcher.current(&take.claim) == input.fact_hash
                 && (input.subject == "*" || page.slug == input.subject);
             if named || echoed {
                 out.push((take.id, take.page_id));
@@ -680,7 +681,7 @@ impl Store {
             outcome
                 .as_ref()
                 .and_then(|o| o.get(key))
-                .and_then(crate::cli_reads::entities::arrow_text)
+                .and_then(crate::jsonb::arrow_text)
         };
         Ok(crate::persistence::all_requests(&*read)?
             .into_iter()

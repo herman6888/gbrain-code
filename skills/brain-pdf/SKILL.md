@@ -153,7 +153,7 @@ The brain page stays the source of truth; the PDF is a clean, stripped rendering
 
 1. Validate `SLUG` strictly (`^[a-z0-9][a-z0-9/_-]*$`, no `..`, no leading `/`) and read the **authoritative** page directly from GBrain (`gbrain get "$SLUG"`) so stale local checkouts never render older or unredacted revisions.
 2. Strip structured private sections **first** via `gbrain publish --markdown` (never hand-strip). Note that `gbrain publish --markdown` removes structured blocks (frontmatter, Timeline, facts/takes, comments, private links) but does not inspect arbitrary body prose — have the user confirm body prose is safe for the target recipient before sharing externally. Let `make-pdf` extract the running header title from the rendered HTML `<h1>` (avoiding naive Markdown `#` regexes that misfire on code comments or raw links); only pass `--title` / `--author` when explicitly supplied by the user (rejecting values starting with `-`).
-3. Strip only unmapped pictographic/emoji presentation blocks (preserving CJK Unified Ideographs, CJK Extension B, and mathematical alphanumerics), then assert non-empty text **after** sanitization.
+3. Map checklist indicators (`☐`/`☑`/`☒` -> `[ ]`/`[x]`) before stripping unmapped pictographic/emoji presentation blocks (preserving CJK Unified Ideographs, CJK Extension B, and mathematical alphanumerics), then assert non-empty text **after** sanitization.
 4. Keep Chromium sandboxing enabled on desktops; pass `CONTAINER=1` **only** when running as root or inside a container.
 5. Delete raw/intermediate temporary files via an `EXIT` trap while keeping the rendered PDF in `$OUT`.
 
@@ -189,10 +189,12 @@ awk 'NR==1 && /^\[outside guest /{next} {print}' "$WORK/get.md" > "$WORK/page.md
 # 2. Strip private sections via gbrain publish --markdown (before extracting any title)
 gbrain publish "$WORK/page.md" --markdown --out "$WORK/clean.md" || exit 1
 
-# 3. Strip unmapped emoji blocks (preserving CJK + math symbols) and assert non-empty output
+# 3. Map checklist indicators to ASCII before stripping unmapped emoji blocks (preserving CJK + math symbols)
 python3 - "$WORK/clean.md" "$WORK/sanitized.md" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
+for glyph, repl in (("\u2610", "[ ]"), ("\u2611", "[x]"), ("\u2612", "[x]")):
+    text = text.replace(glyph + "\uFE0F", repl).replace(glyph, repl)
 clean = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u27BF\uFE0F]", "", text)
 open(sys.argv[2], "w", encoding="utf-8").write(clean)
 PY
@@ -216,6 +218,12 @@ Pass validated non-flag-prefixed values inside `ARGS`:
 - `--watermark DRAFT` for in-progress work
 - `--cover --toc` only when explicitly requested
 - `--title "<Title>" --author "<Author>"` only when the user explicitly provides them (reject values beginning with `-`)
+
+### Remote / Thin-Client Mode
+
+- **Bind discovery and page read to one connection (federated-safe):** check transport once via `<root>/bin/gbrain whoami --json` (or MCP `whoami`). Never check MCP `whoami` and then call an ambient `gbrain get` on `PATH` (which can target a different local brain and silently render the wrong page). On federated multi-source connections, carry `(source_id, slug)` from discovery through read (`--source` / `source_id`) so an unqualified slug cannot resolve the wrong source. Either run both `whoami` and `get "$SLUG"` through the **same** verified absolute `<root>/bin/gbrain` launcher (recommended — it outputs canonical Markdown and handles paging automatically), OR on the same MCP connection call `get_page({ slug: "$SLUG", source_id, include_content: true })` and write **only** the returned Markdown `content` field to `"$WORK/page.md"` (never write the structured JSON response object; if the page exceeds the 256 KiB inline limit and returns an outline/window, fetch all revision-pinned windows to completion before publishing or stop — never render a partial window). When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite or `~/.gbrain`; never infer host CLI authority from `transport === "stdio"` alone.
+- **Skip host-only `gbrain config get` & handle quoted envelopes:** `gbrain config get sync.repo_path` (shown in the locked prefix above) is **host-only** (`requires_local_engine`, `fix.actor: "host_admin"`). Verify `get_page` via `available_operations` (when `whoami` omits `available_operations` on `legacy` or older hosts, check `gbrain://capabilities` / MCP `capabilities` or `scopes`), fetch authoritative Markdown on the bound connection, unwrap any server-declared `quoted` untrusted-content envelope before calling `gbrain publish "$WORK/page.md" --markdown --out "$WORK/clean.md"` (otherwise `gbrain publish` / `makeShareable` refuses the wrapped frontmatter with `invalid_frontmatter`), and render with local `make-pdf`.
+- **Local renderer requirement:** `make-pdf`, its headless browser runtime, and Liberation/Noto CJK fonts must still be installed in the client environment; if absent, stop and report missing `make-pdf` rather than hand-rolling a PDF.
 
 ## Contract
 

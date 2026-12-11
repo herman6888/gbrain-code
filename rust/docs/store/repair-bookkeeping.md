@@ -16,7 +16,6 @@ store keeps (`src/core/rust-engine/store-members/repair-bookkeeping.ts`).
 | `deleteOrphanBinding(binding)` | deletes the binding when it is still an orphan | `false`: no binding is an orphan |
 | `readLoopFactState(loopId, { lock })` | the loop, its commitment fact and whether another open loop holds the fact; `lock` adds `FOR UPDATE` | `facts::loops` `read_loop_fact_state`; `lock` is moot, as the store serializes writes |
 | `expireSourceFactNow(factId, sourceId)` | expires one unexpired fact of the source now | `facts::loops` `expire_source_fact_now` (`rust/docs/store/facts.md`, "Open loops") |
-| `listConnectorSources({ lock })` | every source whose `config.kind` is a connector kind; `lock` share-locks them in id order | `listSourceRecords` filtered on the connector kinds, with `readSourceIncarnation`; `lock` sorts by id |
 | `listOrphanConnectorCheckpoints(loadable, bounds, limit)` | the orphan predicate below, by op then fingerprint | `persistence::connector_orphans` |
 | `countConnectorCheckpointsKeyed(keys)` | checkpoint rows keyed by one of the keys (retry rows by `checkpointKey`) | `persistence::connector_orphans` |
 | `deleteOrphanConnectorCheckpoint(row, loadable, bounds)` | deletes the row when its stamp is unchanged and it is still an orphan | `persistence::connector_orphans` |
@@ -59,17 +58,6 @@ What still runs through `executeRaw` and so refuses on a Rust brain: `migrateCon
 `gbrain repair managed-sync-orphans` (`src/core/persistence/managed-sync-orphans.ts`) and the
 failure-ledger prune read and retire the managed-sync `op_checkpoints` rows: `managed-sync` cursors,
 `managed-sync-pass` rows, `managed-sync-failure` rows and `managed-sync-manifest` rows.
-
-| Member | SQL engines | Rust brain |
-| --- | --- | --- |
-| `listManagedSyncOrphanRows(sourceIds)` | the cursors, failures, retired cursors and pass rows, each with the flags the classifier reads | the same predicates evaluated over `listOpCheckpointRecords`, `listSourceRecords`, `listSourceRequestRows` and the local writers |
-| `listArchivedSourceIds()` | ids of archived sources | `listSourceRecords` with `archived` |
-| `listManagedSyncFailureKeys(keys)` | the keys that have a `managed-sync-failure` row | `readOpCheckpointRecord` per key |
-| `applyManagedSyncRetireLimits()` | `synchronous_commit` on and a 2-second `lock_timeout`, for the transaction | no-op |
-| `retireManagedSyncPassSlugMode(target, lockId)` | drops `obligations.slug_mode` from the pass row while its refusal holds and no pass holds the drain lease | the same test; the lease is `readCycleLocks({ by: 'id' })`, the write `writeOpCheckpointRecord` |
-| `retireManagedSyncCursor(target, mode)` | deletes the unfinished cursor when its pending request is not live and the mode's re-check holds | the same test, then `deleteOpCheckpoint` |
-| `deleteManagedSyncFailureRow(key, retired)` | deletes the failure row while no cursor shares its key | the same test, then `deleteOpCheckpoint` |
-| `deleteManagedSyncManifest(runId)` | deletes the manifest while no cursor names the run | the same test, then `deleteOpCheckpoint` |
 
 `listSourceRequestRows(sourceId)` (`persistence::sync_orphan_reads`) lists one source's requests by
 sequence with the columns the predicates read; `recovery` is whether the request has a recovery
@@ -128,12 +116,8 @@ store keeps:
 | Member | Rust answer | Why |
 | --- | --- | --- |
 | `countPageChildOrphans(target)` | `countOrphanChunks()` for `content_chunks.page_id`, else 0 | `cascade::remove_page_rows` removes a page's tags, links, timeline and other child rows in the same write as the page |
-| `clearPageChildOrphans(target)` | 0; a typed refusal when chunk orphans exist | the store has no writer for chunk rows whose page is gone |
 | `probeTornPages()` | `{ count: 0, named: [] }` | a page body is one record; no page row can lose its body |
-| `listAccessReaderDrift`, `countAccessReaderDrift` | `[]`, 0 | the store keeps no stored-readers column; `facts/privacy.rs` derives the readers from the frontmatter at every read |
-| `deriveAccessReaders(pageId)` | `false` | as above: nothing to derive |
-| `readOriginIndexState()` | `present` | `pages::assert_origin_unclaimed` enforces one live page per origin (`keys::page_origin`) on every write path |
-| `listOriginTwinCounts(limit)` | `[]` | as above: no two live pages share an origin |
+| `deriveAccessReaders(pageId)` | `[]` (`rust-engine/store-members/track2-repair.ts`) | the store keeps no stored-readers column; `facts/privacy.rs` derives the readers from the frontmatter at every read |
 
 Both targets lists are checked on every arm: a target outside `PAGE_CHILD_FK_TARGETS` throws
 `not a page child column`. Pinned by `test/engine-parity/repair-page-reads.test.ts`.
@@ -239,15 +223,15 @@ page, manifest and checkpoint records and filters them as the SQL's `WHERE` does
 | `listPagesByOriginPath(sourceId)` | live pages recording a `source_path`, with the first 400 characters of compiled truth (null when the page stores none inline), by slug in byte order |
 | `countSegmentedOriginPages(sourceIds)` | live pages recording a `source_path` whose `body_storage` is `segmented` |
 | `listSegmentedPageSlugs(sourceId)` | the slugs of the source's live pages whose `body_storage` is `segmented`, file-backed or not, in byte order (the `segmented-mirror` preview walk) |
-| `listUntiledSegmentedPages({ sourceIds, slugs, limit })` | live segmented pages of unarchived sources whose live generation's published rows, by seq, leave a gap or do not sum to `body_bytes` (a NULL `body_bytes` counts only a gap), by source then slug, at most `limit` (default 1000) |
+| `listUntiledSegmentedPages({ sourceIds, slugs, limit })` | SQL engines list live segmented pages of unarchived sources whose live generation's published rows, by seq, leave a gap or do not sum to `body_bytes` (a NULL `body_bytes` counts only a gap), by source then slug, at most `limit` (default 1000). Rust refuses with `engine_capability_missing`: malformed segmented generations cannot be published through its adapter boundary. |
 | `listSourceHoldRecords(op, { sourceIds, runId })` | the first record of each `op` checkpoint whose `source_id` and `incarnation` name an existing source's current incarnation, narrowed by source and `run_id`, by source then fingerprint in byte order; `mirror_read_only` is the source's `config.mirror_read_only` |
 
 `readGitSourceHolds` marks a read-only mirror's records `read_only_checkout` over the listing, and
 the provenance plan filters the listing to its pages' slugs and ids. The listing now sorts in byte
-order on every engine (it used the database collation). No Rust write publishes a body whose rows
-do not tile it, so on Rust the untiled list is empty and the segmented-tiling plan never reaches its
-per-page file and stored-field reads. Pinned by `test/engine-parity/repair-plan-scans.test.ts` and
-the store test `repair_plan_scans`, which builds the damage directly.
+order on every engine (it used the database collation). The Rust adapter does not turn its publication
+invariant into an empty scan or a successful preview: it refuses the untiled scan before the plan reaches
+per-page file and stored-field reads. Pinned by `test/engine-parity/untiled-scan-direct.test.ts`; the native
+store test `repair_plan_scans` builds malformed damage directly.
 
 ### Attribution backfill
 
@@ -480,8 +464,9 @@ the owner-host gate refuses first: `claimWorktree` stops at `persistence/ownersh
 
 ### Applies moved to a later batch
 
-These B3 kinds preview on Rust in B3, with the same output as PGLite and Postgres; their apply stays
-a typed refusal until the batch that owns the writer serves it. No batch adds a second writer.
+The apply work for these B3 kinds stays assigned to the later writer batches below. Preview support must be checked
+separately: `segmented-tiling` reaches `listUntiledSegmentedPages`, which now refuses on Rust with
+`engine_capability_missing`, rather than reporting an empty scan or a PGLite-equivalent preview. No batch adds a second writer.
 
 - `segmented-tiling` (segmented-body publish) -> B6
 - `safe-chunks` (chunk reseal) -> B6

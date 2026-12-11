@@ -30,11 +30,11 @@
 
 use super::belief_events::{EVENT, EVENTS, EventRecord, SUBJECT, event_key_of, part_key};
 use super::belief_lifetimes::{LIFETIMES, LifetimeRecord, RECORD, canonical_uuid};
-use super::fingerprint::fact_fingerprint;
-use crate::cli_reads::entities::arrow_text;
+use super::fingerprint::WithdrawalMatcher;
 use crate::error::{Result, StoreError};
 use crate::facts::{OwnerOnlySources, PrivacyPolicy, page_hidden_with};
 use crate::facts::{for_each_source_fact, page_rows, read_fact};
+use crate::jsonb::arrow_text;
 use crate::kv::{KvRead, scan_prefix};
 use crate::link_queries::all_links;
 use crate::pages::{read_page_by_id, versions_of};
@@ -538,6 +538,7 @@ impl Store {
     ) -> Result<Vec<Value>> {
         let read = self.read()?;
         let read = &*read;
+        let matcher = WithdrawalMatcher::load(read)?;
         let mut claims: BTreeSet<String> = page_rows(read, source_id, slug)?
             .into_iter()
             .map(|f| f.fact)
@@ -547,7 +548,7 @@ impl Store {
         }
         Ok(claims
             .into_iter()
-            .map(|claim| json!({ "fp": fact_fingerprint(&claim), "claim": claim }))
+            .map(|claim| json!({ "fp": matcher.current(&claim), "claim": claim }))
             .collect())
     }
 

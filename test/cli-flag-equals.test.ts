@@ -439,6 +439,7 @@ describe('#7619 split rules', () => {
       'src/core/sync-upstream.ts': 'git child argv',
       'src/core/tailscale.ts': 'tailscale child argv',
       'src/mcp/surface.ts': 'serve --access/--surface parsers read both forms (#7603); the entry splits the = form first',
+      'src/commands/serve-http-listen.ts': 'serve --port parser reads both forms (#10860); the entry splits the = form first',
       'src/mcp/remote-bridge-errors.ts': 'prints the global --timeout=Ns form in a bridge fix; reads no flag',
       'src/core/stdio-member-flag.ts': 'serve --stdio-member parser reads both forms; the entry splits the = form first, and setup and doctor read it back from a harness entry\'s args as written (GST-363)',
       'src/core/direct-pool-profile.ts': 'pool profile reads serve --access in both forms from the raw argv before the gate',
@@ -460,7 +461,11 @@ describe('#7619 split rules', () => {
       'src/cli/enforced-commit-push.ts': 'git child argv',
       'src/cli/enforced-member.ts': 'the GBRAIN_ENFORCED_MEMBER gate reads both forms of the recall and sync flags it checks, so an = spelling cannot skip a refusal or the source check',
       'src/core/bootstrap/repo.ts': 'git child argv',
+      'src/relay-session/handoff.ts': 'git child argv',
+      'src/relay-session/handoff-git.ts': 'git child argv',
+      'src/relay-session/handoff-stage.ts': 'git child argv',
       'src/commands/upgrade.ts': 'bun child argv (--backend=copyfile)',
+      'src/cli/edit-file-args.ts': 'op command preprocessor for edit_page (--edits-file=/--section-file= parsed before parseOpArgs)',
     };
     const READER = [/['"`]--[a-z0-9-]+=/, /(?:startsWith|indexOf|===)\(?\s*`\$\{\w+\}=`/, /startsWith\(\w+ \+ '='\)/];
     const found = [...new Glob('src/**/*.ts').scanSync('.')].filter(p => !p.endsWith('.generated.ts') && READER.some(r => r.test(readFileSync(p, 'utf8'))));

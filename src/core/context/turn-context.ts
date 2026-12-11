@@ -50,7 +50,7 @@ import { resolveReadEligibility, type ReadEligibility } from '../eligibility/pol
 import { proactiveEligibility } from '../eligibility/registry.ts';
 import { pageActivationVerdicts, pageKey, suppressionSummary, type SuppressionSummary } from '../eligibility/activation.ts';
 import { renderTrustedInline, trustFields, type TrustFields } from '../eligibility/labels.ts';
-import { TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
+import { PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
 import {
   CHECKPOINTS_FOOTER,
   CHECKPOINTS_HEADER,
@@ -78,7 +78,7 @@ import { quoteFacts, quotesTier, unquoteFactText } from '../search/transcript-qu
  */
 export type ContextMode = 'turn' | 'pack' | 'delta';
 
-export { TURN_CONTEXT_ENVELOPE };
+export { PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE };
 
 /** [ENG-1] Default assembled-block budget (Claude Code hook output cap headroom). */
 export const TURN_CONTEXT_DEFAULT_MAX_BYTES = 8192;
@@ -313,6 +313,8 @@ export interface AssembleTurnContextOpts {
    * push path passes ~TURN_CONTEXT_SERVER_BUDGET_MS so it never overruns.
    */
   deadlineMs?: number;
+  /** Absolute wall-clock cutoff (epoch ms); takes precedence over deadlineMs so pre-assembly reads share one clock. */
+  deadlineAt?: number;
   /**
    * #5575: the read eligibility the calling surface resolved (token floor,
    * min_trust, activation control). Absent: turn mode applies the
@@ -506,7 +508,15 @@ function renderWithinBudget(
   const keptPointers = [...pointers];
   const keptVolunteered = [...volunteered];
   const keptFacts = [...facts];
-  let text = render(keptPointers, keptVolunteered, keptFacts);
+  let includeCue = true;
+  let text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+  if (byteLen(text) <= maxBytes) {
+    return { text, pointers: keptPointers, volunteered: keptVolunteered, facts: keptFacts };
+  }
+  // Drop the static verification cue first so recalled facts and volunteered
+  // pages are never evicted just to retain boilerplate under tight budgets.
+  includeCue = false;
+  text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
   if (byteLen(text) <= maxBytes) {
     return { text, pointers: keptPointers, volunteered: keptVolunteered, facts: keptFacts };
   }
@@ -515,24 +525,24 @@ function renderWithinBudget(
     // Drop any single fact that cannot fit inside maxBytes alongside the current
     // pointers and volunteered pages before evicting shorter facts that do fit.
     for (let i = keptFacts.length - 1; i >= 0; i--) {
-      if (byteLen(render(keptPointers, keptVolunteered, [keptFacts[i]!])) > maxBytes) {
+      if (byteLen(render(keptPointers, keptVolunteered, [keptFacts[i]!], includeCue)) > maxBytes) {
         keptFacts.splice(i, 1);
       }
     }
-    text = render(keptPointers, keptVolunteered, keptFacts);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
   }
   while (byteLen(text) > maxBytes && keptFacts.length) {
     if (rankedMode) dropRankedFact(keptFacts);
     else dropLowestConfidence(keptFacts);
-    text = render(keptPointers, keptVolunteered, keptFacts);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
   }
   while (byteLen(text) > maxBytes && keptVolunteered.length) {
     dropLowestConfidence(keptVolunteered);
-    text = render(keptPointers, keptVolunteered, keptFacts);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
   }
   while (byteLen(text) > maxBytes && keptPointers.length) {
     dropLowestConfidence(keptPointers);
-    text = render(keptPointers, keptVolunteered, keptFacts);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
   }
   // Even the bare envelope exceeds an absurdly small budget → inject nothing.
   if (byteLen(text) > maxBytes) text = '';
@@ -568,6 +578,7 @@ function render(
   pointers: ReflexPointer[],
   volunteered: VolunteeredPage[],
   facts: TurnContextFact[],
+  includeCue = true,
 ): string {
   if (!pointers.length && !volunteered.length && !facts.length) return '';
   const lines: string[] = [TURN_CONTEXT_ENVELOPE];
@@ -583,6 +594,7 @@ function render(
     }
   }
   if (facts.length) lines.push('', '## Hot memory (recent facts)', ...facts.map(renderFactLine));
+  if (includeCue) lines.push('', PROACTIVE_CONTEXT_VERIFICATION_CUE);
   return lines.join('\n');
 }
 
@@ -687,17 +699,20 @@ async function assemblePack(
   // Cards and their newer mentions are keyed by (source_id, slug): two pages sharing a slug in two sources are two entities.
   const acc: { cards: EntityCard[]; facts: TurnContextFact[]; entityFacts: EntityFact[]; withheld: number; mentions: Map<string, NewerMentions> } = { cards: [], facts: [], entityFacts: [], withheld: 0, mentions: new Map() };
   const keyOf = (c: EntityCard) => pageKey({ source_id: c.entity.source_id, slug: c.entity.slug });
+  const deadlineAt =
+    typeof opts.deadlineAt === 'number' && opts.deadlineAt > 0
+      ? opts.deadlineAt
+      : (typeof opts.deadlineMs === 'number' && opts.deadlineMs > 0 ? Date.now() + opts.deadlineMs : null);
+  let cooperativeCutoff = false;
   // #5575 (CEO-20): context_pack is a proactive surface.
   const policy: ReadEligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'context_pack').catch(() => ({ suppressFlagged: true }));
   // Cooperative deadline (perf review): raceDeadline abandons but cannot stop
   // the build, and on PGLite's single connection orphaned card queries would
   // queue AHEAD of the caller's next work. Check between iterations so no new
   // query is issued after the deadline fires.
-  const deadlineAt =
-    typeof opts.deadlineMs === 'number' && opts.deadlineMs > 0 ? Date.now() + opts.deadlineMs : null;
   const build = (async () => {
     for (const { name, sources: nameSources } of entities) {
-      if (deadlineAt !== null && Date.now() >= deadlineAt) return;
+      if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       try {
         const res = await buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources });
         if (res.found && res.card && !acc.cards.some((c) => keyOf(c) === keyOf(res.card!))) {
@@ -715,7 +730,7 @@ async function assemblePack(
         /* fail-soft: skip this entity */
       }
     }
-    if (deadlineAt !== null && Date.now() >= deadlineAt) return;
+    if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
     const hot = await fetchHotFacts(engine, opts, remote, policy.floor);
     acc.facts = hot.facts;
     acc.withheld += hot.withheld;
@@ -725,7 +740,8 @@ async function assemblePack(
     const excludePrivate = await resolveExcludePrivatePages(engine, remote ? undefined : false);
     let left = NEWER_MENTIONS_PACK_CHARS;
     for (const card of acc.cards) {
-      if (left <= 0 || (deadlineAt !== null && Date.now() >= deadlineAt)) return;
+      if (left <= 0) return;
+      if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       const m = await readNewerMentions(engine, card.entity.source_id, card.entity.slug,
         { excludePrivate, keepVisibility: remote ? ['world'] : ['private', 'world'], charBudget: left, eligibility: policy, includeQuarantined: opts.includeQuarantined === true });
       if (!m) continue;
@@ -734,7 +750,9 @@ async function assemblePack(
     }
   })();
 
-  const degradedReason = await raceDeadline(build, opts.deadlineMs);
+  const remainingMs = deadlineAt !== null ? Math.max(1, deadlineAt - Date.now()) : undefined;
+  const racedReason = await raceDeadline(build, remainingMs);
+  const degradedReason = racedReason ?? (cooperativeCutoff ? 'deadline' : undefined);
   // Snapshot copies (adversarial review P3): on a deadline return, `build` is
   // still running and keeps MUTATING acc — a live array reference in the
   // response could diverge from the rendered text after the first await

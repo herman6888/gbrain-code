@@ -93,6 +93,21 @@ export function asAgentSpoken<F extends { attributed_to?: FactAttribution | null
   return f.attributed_to === 'assistant' ? f : { ...f, attributed_to: 'other' };
 }
 
+/** #10848: a page body has no captured-session speaker turns, so a model-guessed 'user' is not owner-spoken; keep 'assistant'/'other' and store null instead. */
+function asDocumentSpoken<F extends { attributed_to?: FactAttribution | null }>(f: F): F {
+  return f.attributed_to === 'user' ? { ...f, attributed_to: null } : f;
+}
+
+function normalizeBackstopAttribution<F extends { attributed_to?: FactAttribution | null }>(
+  facts: F[],
+  ctx: Pick<FactsBackstopCtx, 'speaker'>,
+  pageSlug: string | undefined,
+): F[] {
+  if (ctx.speaker) return facts.map(f => asAgentSpoken(f));
+  if (pageSlug) return facts.map(f => asDocumentSpoken(f));
+  return facts;
+}
+
 export interface FactsBackstopCtx {
   engine: BrainEngine;
   config?: GBrainConfig;
@@ -733,7 +748,7 @@ async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, de
   /** A DB-only insert: one attributed transaction at the derived tier, gated, with input edges for a new row. */
   const insertDerivedFact = (newFact: NewFact) => maintenanceTransaction(ctx.engine, tx =>
     applyGateDecision(tx, decideFact(newFact, newFact.entity_slug ?? null, { ...newFact }), { table: 'facts', sourceId: ctx.sourceId }, async () => {
-      await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR SHARE', [ctx.sourceId]);
+      await tx.lockSourceShared(ctx.sourceId);
       const { isFactWithdrawn } = await import('./withdrawal.ts');
       if (await isFactWithdrawn(tx, ctx.sourceId, null, newFact.fact, newFact.entity_slug ?? null)) { countWithdrawnSkip(counts); return null; }
       const result = await tx.insertFact(newFact, { source_id: ctx.sourceId }); // gbrain-allow-direct-insert: the facts backstop's DB-only fallbacks (unparented / thin-client facts, stub-guard or unresolvable targets, a declined fence lane)
@@ -920,7 +935,7 @@ async function runPipelineBodyInner(
   const { resolveDefaultVisibility } = await import('./visibility.ts');
   const visibility = ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine));
   // #5888: one exact-duplicate check for the capture lanes, before either writer.
-  const { facts, dropped } = await dedupCapturedFacts(ctx, await inferMissingSubjects(ctx, ctx.speaker ? outcome.facts.map(f => asAgentSpoken(f)) : outcome.facts, visibility, input.pageSlug, managed), visibility, resolveEntitySlugWithSource);
+  const { facts, dropped } = await dedupCapturedFacts(ctx, await inferMissingSubjects(ctx, normalizeBackstopAttribution(outcome.facts, ctx, input.pageSlug), visibility, input.pageSlug, managed), visibility, resolveEntitySlugWithSource);
   if (!managed) await assertAmbientCaptureAdmissible(ctx.engine, ctx.source);
   if (managed) return withCaptureDrops(dropped, facts.length || !dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, facts, visibility, input.pageSlug, { withdrawn: 'skip' }) : null);
 

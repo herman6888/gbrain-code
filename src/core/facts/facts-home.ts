@@ -63,6 +63,7 @@ export interface FactsHomeScan {
 
 const ROW_COLUMNS = `f.id, f.source_id, f.entity_slug, f.fact, f.kind, f.visibility, f.notability, f.context, f.valid_from, f.valid_until, f.source,
   f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to`;
+const pageLive = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL)';
 
 /** Whether the source's pages are canonical in Git (`canonical: git`). */
 export async function isStrictSource(engine: BrainEngine, sourceId: string): Promise<boolean> {
@@ -73,10 +74,7 @@ export async function scanFactsHome(engine: BrainEngine, sourceId: string): Prom
   const counts = Object.fromEntries(FACTS_HOME_GROUPS.map(group => [group, 0])) as Record<FactsHomeGroup, number>;
   const out: FactsHomeScan = { source_id: sourceId, strict: await isStrictSource(engine, sourceId), rows: [], counts, homeable: [] };
   const add = (row: FactsHomeRow) => { out.rows.push(row); counts[row.group]++; };
-  const pageLive = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL)';
-  const unfenced = await engine.executeRaw<UnfencedFactRow & { dimension: string | null; page_deleted: boolean }>(`SELECT ${ROW_COLUMNS}, f.dimension, ${pageLive} AS page_exists,
-    EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NOT NULL) AS page_deleted FROM facts f
-    WHERE f.source_id=$1 AND f.row_num IS NULL AND f.expired_at IS NULL ORDER BY f.entity_slug NULLS FIRST, f.id`, [sourceId]);
+  const unfenced = await engine.scanUnfencedFactRows(sourceId);
   for (const row of unfenced) {
     const base = { id: Number(row.id), entity_slug: row.entity_slug };
     if (row.dimension != null) { add({ ...base, group: 'ontology_observation', reason: row.dimension }); continue; }
@@ -133,7 +131,7 @@ async function heldUnmovable(engine: BrainEngine, sourceId: string, slug: string
   const filed = new Set<string>();
   if (!await pageHasFile(engine, sourceId, slug, planned.snapshot.page)) {
     for (const from of new Set(group.map(row => row.from_slug))) {
-      const [page] = await engine.executeRaw<{ source_path: string | null; source_uri: string | null }>('SELECT source_path, source_uri FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, from]);
+      const page = await engine.readPageFileOrigin(sourceId, from);
       if (page && await pageHasFile(engine, sourceId, from, page)) filed.add(from);
     }
   }

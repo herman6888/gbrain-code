@@ -1507,47 +1507,107 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
     }
   });
 
-  test('accounts for dynamic tail token budget BEFORE assembleMessagesWithFolding', async () => {
+  test('accounts for dynamic tail token budget BEFORE assembleMessagesWithFolding on compact-staged folds without mutating ordinary turns', async () => {
     const ws = makeWorkspace(Array.from({ length: 5 }, (_, i) => `Long task entry ${i} ${'x'.repeat(120)}`));
     const foldDir = mkdtempSync(join(tmpdir(), 'gbrain-fold-budget-'));
     try {
       const foldStore = new ContextFoldStore({ storeDir: foldDir });
-      const hugeToolOutput = 'line\n'.repeat(300); // ~1500 chars (~375 tokens)
+      const hugeToolOutput1 = 'line1\n'.repeat(300); // ~1800 chars (~450 tokens)
+      const hugeToolOutput2 = 'line2\n'.repeat(300); // ~1800 chars (~450 tokens)
       const msgs = [
         { role: 'user', content: 'Run tool 1' },
         { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'read_file' }] },
-        { role: 'toolResult', toolCallId: 'c1', toolName: 'read_file', content: hugeToolOutput },
+        { role: 'toolResult', toolCallId: 'c1', toolName: 'read_file', content: hugeToolOutput1 },
         { role: 'assistant', content: 'Step 1 done' },
         { role: 'user', content: 'Run tool 2' },
         { role: 'assistant', content: [{ type: 'toolCall', id: 'c2', name: 'read_file' }] },
-        { role: 'toolResult', toolCallId: 'c2', toolName: 'read_file', content: 'small ok' },
+        { role: 'toolResult', toolCallId: 'c2', toolName: 'read_file', content: hugeToolOutput2 },
+        { role: 'assistant', content: 'Step 2 done' },
         { role: 'user', content: 'Run tool 3' },
         { role: 'assistant', content: [{ type: 'toolCall', id: 'c3', name: 'read_file' }] },
-        { role: 'toolResult', toolCallId: 'c3', toolName: 'read_file', content: 'small ok 2' },
+        { role: 'toolResult', toolCallId: 'c3', toolName: 'read_file', content: 'small ok' },
+        { role: 'user', content: 'Run tool 4' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'c4', name: 'read_file' }] },
+        { role: 'toolResult', toolCallId: 'c4', toolName: 'read_file', content: 'small ok 2' },
       ];
 
-      // Choose a tight budget where msgs ALONE fit (~470 tok <= 600),
-      // but msgs + dynamic tail (~300 tok) exceed 600 -> folding MUST fire!
+      // Choose targetRatio=0.9 and tokenBudget=850:
+      // - Ordinary assemble() without compact() MUST NOT mutate the prefix.
+      // - After compact() stages a pending fold at tokenBudget=850: without reserving the ~250-tok
+      //   dynamic tail, targetTokens=0.9*850=765 stops after folding only c1 (leaving c2 whole).
+      //   With tail reservation (foldingBudget = 850 - ~250 = ~600, targetTokens ~540), BOTH c1 and c2 fold!
       const coord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: false });
       const engine = createGBrainContextEngine({
         workspaceDir: ws,
         foldStore,
-        contextFolding: { enabled: true, keepRecentSteps: 2, minChars: 600, targetRatio: 0.5 },
+        contextFolding: { enabled: true, keepRecentSteps: 2, minChars: 600, targetRatio: 0.9 },
         promptCacheMode: 'tail_ephemeral',
         tailCoordinator: coord,
       });
+
+      // Control: legacy mode at the exact same tokenBudget=850 (no tail subtraction) folds only c1.
+      const controlStore = new ContextFoldStore({ storeDir: mkdtempSync(join(tmpdir(), 'gbrain-fold-ctrl-')) });
+      try {
+        const controlEngine = createGBrainContextEngine({
+          workspaceDir: ws,
+          foldStore: controlStore,
+          contextFolding: { enabled: true, keepRecentSteps: 2, minChars: 600, targetRatio: 0.9 },
+          promptCacheMode: 'legacy',
+        });
+        const ctrlObs = await controlEngine.assemble({
+          sessionId: 's-budget-ctrl',
+          sessionKey: 'agent:main:main',
+          messages: msgs,
+          tokenBudget: 850,
+          prompt: 'Continue',
+        });
+        expect((await controlEngine.compact({
+          sessionId: 's-budget-ctrl',
+          sessionKey: 'agent:main:main',
+          currentTokenCount: ctrlObs.estimatedTokens,
+          tokenBudget: 850,
+        })).compacted).toBe(true);
+        const ctrlRes = await controlEngine.assemble({
+          sessionId: 's-budget-ctrl',
+          sessionKey: 'agent:main:main',
+          messages: msgs,
+          tokenBudget: 850,
+          prompt: 'Continue',
+        });
+        expect(extractMsgText(ctrlRes.messages[2].content)).toContain('[folded ');
+        expect(extractMsgText(ctrlRes.messages[6].content)).not.toContain('[folded ');
+      } finally {
+        rmSync(controlStore.storeDir, { recursive: true, force: true });
+      }
+
+      const obs = await engine.assemble({
+        sessionId: 's-budget',
+        sessionKey: 'agent:main:main',
+        messages: msgs,
+        tokenBudget: 850,
+        prompt: 'Continue',
+      });
+      expect(obs.messages).toEqual(msgs);
+
+      const cmp = await engine.compact({
+        sessionId: 's-budget',
+        sessionKey: 'agent:main:main',
+        currentTokenCount: obs.estimatedTokens,
+        tokenBudget: 850,
+      });
+      expect(cmp.compacted).toBe(true);
 
       const res = await engine.assemble({
         sessionId: 's-budget',
         sessionKey: 'agent:main:main',
         messages: msgs,
-        tokenBudget: 600,
+        tokenBudget: 850,
         prompt: 'Continue',
       });
-      const foldedTool = res.messages[2];
-      const foldedText = extractMsgText(foldedTool.content);
-      expect(foldedText).toContain('[folded ');
-      expect(foldedText).toContain('unfold');
+      expect(extractMsgText(res.messages[2].content)).toContain('[folded ');
+      expect(extractMsgText(res.messages[2].content)).toContain('unfold');
+      expect(extractMsgText(res.messages[6].content)).toContain('[folded ');
+      expect(extractMsgText(res.messages[6].content)).toContain('unfold');
     } finally {
       rmSync(ws, { recursive: true, force: true });
       rmSync(foldDir, { recursive: true, force: true });
@@ -1927,11 +1987,12 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
     expect(tail2).not.toContain('seg-1 (settled)');
   });
 
-  test('config key context.prompt_cache_mode is registered, defaults to legacy, and round-trips on the file plane via gbrain config CLI', async () => {
+  test('config key context.prompt_cache_mode is registered, defaults to tail_ephemeral, preserves legacy opt-out, and round-trips on the file plane via gbrain config CLI', async () => {
     expect(KNOWN_CONFIG_KEYS).toContain(PROMPT_CACHE_MODE_CONFIG_KEY);
-    expect(resolvePromptCacheMode({ config: null, env: {} })).toBe('legacy');
-    expect(resolvePromptCacheMode({ config: { context: { prompt_cache_mode: 'tail_ephemeral' } } as never, env: {} })).toBe('tail_ephemeral');
+    expect(resolvePromptCacheMode({ config: null, env: {} })).toBe('tail_ephemeral');
+    expect(resolvePromptCacheMode({ config: { context: { prompt_cache_mode: 'legacy' } } as never, env: {} })).toBe('legacy');
     expect(resolvePromptCacheMode({ pluginMode: 'tail_ephemeral', config: { context: { prompt_cache_mode: 'legacy' } } as never, env: {} })).toBe('tail_ephemeral');
+    expect(resolvePromptCacheMode({ pluginMode: 'legacy', config: { context: { prompt_cache_mode: 'tail_ephemeral' } } as never, env: {} })).toBe('legacy');
     expect(resolvePromptCacheMode({ pluginMode: 'tail_ephemeral', env: { [PROMPT_CACHE_MODE_ENV]: 'legacy' } })).toBe('legacy');
 
     const home = mkdtempSync(join(tmpdir(), 'gb-cfg-cache-mode-'));
@@ -1954,20 +2015,22 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
 
     try {
       await withEnv({ GBRAIN_HOME: home, [PROMPT_CACHE_MODE_ENV]: undefined }, async () => {
-        const setOut = await captureStdout(() => runConfig(stubEngine, ['set', 'context.prompt_cache_mode', 'tail_ephemeral']));
+        expect(resolvePromptCacheMode()).toBe('tail_ephemeral');
+
+        const setOut = await captureStdout(() => runConfig(stubEngine, ['set', 'context.prompt_cache_mode', 'legacy']));
         expect(setOut).toContain('file plane');
         const cfgPath = join(home, '.gbrain', 'config.json');
         const raw = JSON.parse(readFileSync(cfgPath, 'utf8')) as { context?: { prompt_cache_mode?: string } };
-        expect(raw.context?.prompt_cache_mode).toBe('tail_ephemeral');
-        expect(resolvePromptCacheMode()).toBe('tail_ephemeral');
+        expect(raw.context?.prompt_cache_mode).toBe('legacy');
+        expect(resolvePromptCacheMode()).toBe('legacy');
 
         writeFileSync(cfgPath, JSON.stringify({ engine: 'pglite', database_path: join(home, 'db'), ...raw }));
         const getOut = await captureStdout(() => runConfig(stubEngine, ['get', 'context.prompt_cache_mode']));
-        expect(getOut.trim()).toBe('tail_ephemeral');
+        expect(getOut.trim()).toBe('legacy');
 
         const unsetOut = await captureStdout(() => runConfig(stubEngine, ['unset', 'context.prompt_cache_mode']));
         expect(unsetOut).toContain('Unset context.prompt_cache_mode');
-        expect(resolvePromptCacheMode()).toBe('legacy');
+        expect(resolvePromptCacheMode()).toBe('tail_ephemeral');
 
         const origExit = process.exit;
         const origErr = console.error;
@@ -1980,7 +2043,7 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
         try {
           await expect(runConfig(stubEngine, ['set', 'context.prompt_cache_mode', 'bogus'])).rejects.toThrow('__EXIT__');
           expect(exitCode as number | null).toBe(1);
-          expect(resolvePromptCacheMode()).toBe('legacy');
+          expect(resolvePromptCacheMode()).toBe('tail_ephemeral');
         } finally {
           process.exit = origExit;
           console.error = origErr;
@@ -1988,6 +2051,183 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
       });
     } finally {
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('omitting promptCacheMode defaults to tail_ephemeral with Layout A, auto-falls back to legacy without hooks, and honors explicit legacy opt-out (GST-6257)', async () => {
+    const ws = makeWorkspace(['Default mode task']);
+    try {
+      await withEnv({ [PROMPT_CACHE_MODE_ENV]: undefined }, async () => {
+        // 1. Omitted promptCacheMode + granted hooks -> activates tail_ephemeral Layout A automatically.
+        const hooksDefault: Record<string, (event: any, ctx?: any) => unknown> = {};
+        let defaultFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+        pluginEntry.register({
+          pluginConfig: { workspaceDir: ws, contextFolding: false },
+          config: {
+            plugins: {
+              entries: {
+                'gbrain-context-engine': {
+                  enabled: true,
+                  hooks: { allowModelRequest: true, allowConversationAccess: true, allowPromptModification: true },
+                },
+              },
+            },
+          },
+          registerContextEngine: (id, factory) => { if (id === 'gbrain-context-engine') defaultFactory = factory; },
+          on: (name, handler) => { hooksDefault[name] = handler; },
+        });
+        expect(typeof hooksDefault.before_model_request).toBe('function');
+        expect(hooksDefault.before_prompt_build).toBeUndefined();
+        const defaultEngine = defaultFactory({ workspaceDir: ws });
+        const t1 = await defaultEngine.assemble({ sessionId: 's-def-a', sessionKey: 'agent:main:main', messages: [], prompt: 'Check tasks' });
+        expect(t1.systemPromptAddition ?? '').not.toContain('Default mode task');
+        const modReq = hooksDefault.before_model_request(
+          { runtime: 'embedded', requestKind: 'turn', provider: 'google', model: 'gemini-4-neon', payload: { contents: [{ role: 'user', parts: [{ text: 'Check tasks' }] }], config: { systemInstruction: t1.systemPromptAddition ?? '' } }, messages: [] },
+          { sessionId: 's-def-a', sessionKey: 'agent:main:main', runId: 'r-def-1' },
+        ) as { payload?: { contents?: unknown } } | undefined;
+        expect(JSON.stringify(modReq?.payload?.contents ?? '')).toContain('Default mode task');
+
+        // 1a. Runtime fallback under implicit default (unrecognized wire payload, Anthropic trailing cached-system
+        //     block, or undelivered hook) MUST degrade directly to legacy rather than Layout B before_prompt_build,
+        //     so private context is never persisted into stored user turns without explicit tail_ephemeral opt-in.
+        const tAnthropic = await defaultEngine.assemble({
+          sessionId: 's-def-anth',
+          sessionKey: 'agent:main:anth',
+          messages: [],
+          prompt: 'Check Anthropic cached system',
+        });
+        expect(tAnthropic.systemPromptAddition ?? '').not.toContain('Default mode task');
+        const anthFallback = hooksDefault.before_model_request(
+          {
+            runtime: 'embedded',
+            requestKind: 'turn',
+            provider: 'anthropic',
+            model: 'claude-opus-5-5',
+            payload: {
+              messages: [
+                { role: 'user', content: [{ type: 'text', text: 'Check Anthropic cached system' }] },
+                { role: 'system', content: [{ type: 'text', text: 'Pinned trailing system', cache_control: { type: 'ephemeral' } }] },
+              ],
+            },
+            messages: [],
+          },
+          { sessionId: 's-def-anth', sessionKey: 'agent:main:anth', runId: 'r-def-anth-1' },
+        );
+        expect(anthFallback).toBeUndefined();
+        const tAnthropicNext = await defaultEngine.assemble({
+          sessionId: 's-def-anth',
+          sessionKey: 'agent:main:anth',
+          messages: [{ role: 'user', content: 'Check Anthropic cached system' }],
+          prompt: 'Next Anthropic turn',
+        });
+        expect(tAnthropicNext.systemPromptAddition).toContain('Default mode task');
+
+        // Undelivered hook (liveness degradation) under implicit default also degrades directly to legacy.
+        const tSilent1 = await defaultEngine.assemble({
+          sessionId: 's-def-silent',
+          sessionKey: 'agent:main:silent',
+          messages: [],
+          prompt: 'Silent turn 1',
+        });
+        expect(tSilent1.systemPromptAddition ?? '').not.toContain('Default mode task');
+        const tSilent2 = await defaultEngine.assemble({
+          sessionId: 's-def-silent',
+          sessionKey: 'agent:main:silent',
+          messages: [{ role: 'user', content: 'Silent turn 1' }],
+          prompt: 'Silent turn 2',
+        });
+        expect(tSilent2.systemPromptAddition).toContain('Default mode task');
+
+        // Unrecognized wire payload (process-wide fallback) degrades directly to legacy for all sessions.
+        const tUnknown1 = await defaultEngine.assemble({
+          sessionId: 's-def-unk',
+          sessionKey: 'agent:main:unk',
+          messages: [],
+          prompt: 'Unknown wire shape turn 1',
+        });
+        expect(tUnknown1.systemPromptAddition ?? '').not.toContain('Default mode task');
+        const unknownFallback = hooksDefault.before_model_request(
+          { runtime: 'embedded', requestKind: 'turn', provider: 'custom-alien', payload: { opaque: true }, messages: [] },
+          { sessionId: 's-def-unk', sessionKey: 'agent:main:unk', runId: 'r-def-unk-1' },
+        );
+        expect(unknownFallback).toBeUndefined();
+        const tUnknown2 = await defaultEngine.assemble({
+          sessionId: 's-def-unk',
+          sessionKey: 'agent:main:unk',
+          messages: [{ role: 'user', content: 'Unknown wire shape turn 1' }],
+          prompt: 'Unknown wire shape turn 2',
+        });
+        expect(tUnknown2.systemPromptAddition).toContain('Default mode task');
+
+        // 1b. Omitted promptCacheMode with allowConversationAccess: true ONLY (no allowModelRequest) MUST fall back
+        // directly to legacy instead of silently activating SQLite-persisting before_prompt_build Layout B.
+        const implicitNoModelHooks: string[] = [];
+        let implicitNoModelFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+        pluginEntry.register({
+          pluginConfig: { workspaceDir: ws, contextFolding: false },
+          config: {
+            plugins: {
+              entries: {
+                'gbrain-context-engine': {
+                  enabled: true,
+                  hooks: { allowModelRequest: false, allowConversationAccess: true, allowPromptModification: true },
+                },
+              },
+            },
+          },
+          registerContextEngine: (id, factory) => { if (id === 'gbrain-context-engine') implicitNoModelFactory = factory; },
+          on: (name) => { implicitNoModelHooks.push(name); },
+        });
+        expect(implicitNoModelHooks).toEqual([]);
+        const implicitNoModelRes = await implicitNoModelFactory({ workspaceDir: ws }).assemble({
+          sessionId: 's-def-no-mr',
+          sessionKey: 'agent:main:main',
+          messages: [],
+          prompt: 'Check tasks',
+        });
+        expect(implicitNoModelRes.systemPromptAddition).toContain('Default mode task');
+
+        // 2. Omitted promptCacheMode on older host lacking api.on / before_model_request -> falls back automatically to legacy.
+        let fallbackFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+        pluginEntry.register({
+          pluginConfig: { workspaceDir: ws, contextFolding: false },
+          registerContextEngine: (id, factory) => { if (id === 'gbrain-context-engine') fallbackFactory = factory; },
+        });
+        const fallbackRes = await fallbackFactory({ workspaceDir: ws }).assemble({ sessionId: 's-def-fb', sessionKey: 'agent:main:main', messages: [], prompt: 'Check tasks' });
+        expect(fallbackRes.systemPromptAddition).toContain('Default mode task');
+
+        // Manifest must omit JSON-schema "default" on promptCacheMode (matching contextFolding) so OpenClaw hosts
+        // do not materialize a pluginConfig default that would shadow file-plane `context.prompt_cache_mode = legacy`.
+        const rootManifest = JSON.parse(readFileSync(join(import.meta.dir, '..', 'openclaw.plugin.json'), 'utf8')) as {
+          configSchema: { properties: { promptCacheMode: { default?: unknown; description: string } } };
+        };
+        expect(rootManifest.configSchema.properties.promptCacheMode.default).toBeUndefined();
+        expect(rootManifest.configSchema.properties.promptCacheMode.description).toContain('tail_ephemeral (default');
+
+        // 3. Explicit legacy opt-out disables tail hooks even when allowModelRequest + allowConversationAccess are granted.
+        const optOutHooks: string[] = [];
+        let optOutFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+        pluginEntry.register({
+          pluginConfig: { workspaceDir: ws, promptCacheMode: 'legacy', contextFolding: false },
+          config: {
+            plugins: {
+              entries: {
+                'gbrain-context-engine': {
+                  enabled: true,
+                  hooks: { allowModelRequest: true, allowConversationAccess: true, allowPromptModification: true },
+                },
+              },
+            },
+          },
+          registerContextEngine: (id, factory) => { if (id === 'gbrain-context-engine') optOutFactory = factory; },
+          on: (name) => { optOutHooks.push(name); },
+        });
+        expect(optOutHooks).toEqual([]);
+        const optOutRes = await optOutFactory({ workspaceDir: ws }).assemble({ sessionId: 's-def-optout', sessionKey: 'agent:main:main', messages: [], prompt: 'Check tasks' });
+        expect(optOutRes.systemPromptAddition).toContain('Default mode task');
+      });
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
     }
   });
 });
@@ -2996,6 +3236,192 @@ describe('OpenClaw 2026.12.4 double-assemble() lifecycle regressions (GST-5785)'
       expect(c2.handleBeforePromptBuild({ ...r2, turnId: null })?.appendContext).toContain('Sliding digest task');
     } finally {
       rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  test('multi-turn Anthropic wire prefix-cache invariance: tail_ephemeral + contextFolding never busts conversation breakpoints on ordinary over-budget turns and preserves cache_control on trailing user messages (GST-6158)', async () => {
+    const ws = makeWorkspace(['Verify prefix cache invariance']);
+    const foldDir = mkdtempSync(join(tmpdir(), 'gbrain-anthropic-cache-invariance-'));
+    try {
+      const hooks: Record<string, (event: any, ctx?: any) => unknown> = {};
+      let engineFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+      pluginEntry.register({
+        pluginConfig: {
+          workspaceDir: ws,
+          promptCacheMode: 'tail_ephemeral',
+          contextFolding: true,
+          contextFoldingDir: foldDir,
+          contextFoldingKeepSteps: 2,
+          contextFoldingMinChars: 600,
+        },
+        config: {
+          plugins: {
+            entries: {
+              'gbrain-context-engine': {
+                enabled: true,
+                hooks: { allowModelRequest: true, allowConversationAccess: true },
+              },
+            },
+          },
+        },
+        registerContextEngine: (id: string, factory: unknown) => {
+          if (id === 'gbrain-context-engine') engineFactory = factory as any;
+        },
+        registerTool: () => {},
+        on: (hookName: string, handler: (event: any, ctx?: any) => unknown) => {
+          hooks[hookName] = handler;
+        },
+      } as any);
+
+      const engine = engineFactory({ workspaceDir: ws, agentId: 'main', sessionKey: 'agent:main:main' });
+      const ref = { sessionId: 's-anthropic-prefix', sessionKey: 'agent:main:main' };
+      const bigTool = (tag: string) => `[${tag}] ` + 'payload-line-0123456789\n'.repeat(80);
+
+      // Simulate OpenClaw 2026.12.4 Anthropic wire builder + applyAnthropicRequestCacheControl:
+      // marks tools[-1], system[0], and the trailing two eligible user messages BEFORE before_model_request.
+      const toAnthropicWirePayload = (
+        assembledMessages: Array<{ role: string; content: unknown; toolCallId?: string }>,
+        systemAddition: string | undefined,
+      ) => {
+        const wireMsgs: Array<{ role: string; content: Array<Record<string, unknown>> }> = [];
+        for (const m of assembledMessages) {
+          if (m.role === 'toolResult') {
+            const text = typeof m.content === 'string'
+              ? m.content
+              : Array.isArray(m.content)
+                ? m.content.map((b: any) => b?.text ?? '').join('\n')
+                : '';
+            wireMsgs.push({
+              role: 'user',
+              content: [{ type: 'tool_result', tool_use_id: m.toolCallId ?? 'tu', content: text }],
+            });
+          } else if (m.role === 'assistant') {
+            const blocks = Array.isArray(m.content)
+              ? m.content.map((b: any) =>
+                  b.type === 'toolCall'
+                    ? { type: 'tool_use', id: b.id, name: b.name, input: {} }
+                    : { ...b },
+                )
+              : [{ type: 'text', text: String(m.content) }];
+            wireMsgs.push({ role: 'assistant', content: blocks });
+          } else {
+            const blocks = Array.isArray(m.content)
+              ? m.content.map((b: any) => ({ ...b }))
+              : [{ type: 'text', text: String(m.content) }];
+            wireMsgs.push({ role: 'user', content: blocks });
+          }
+        }
+        // Attach per-block cache_control to up to 2 trailing user messages (OpenClaw 2026.12.4 policy).
+        let marked = 0;
+        for (let i = wireMsgs.length - 1; i >= 0 && marked < 2; i--) {
+          if (wireMsgs[i]!.role !== 'user') continue;
+          const lastBlock = wireMsgs[i]!.content.at(-1);
+          if (lastBlock) {
+            lastBlock.cache_control = { type: 'ephemeral', ttl: '1h' };
+            marked += 1;
+          }
+        }
+        const system = [
+          { type: 'text', text: 'Static host system prompt', cache_control: { type: 'ephemeral', ttl: '1h' } },
+          ...(systemAddition ? [{ type: 'text', text: systemAddition }] : []),
+        ];
+        return {
+          model: 'claude-opus-5-5',
+          max_tokens: 4096,
+          tools: [{ name: 'read_file', input_schema: { type: 'object' }, cache_control: { type: 'ephemeral', ttl: '1h' } }],
+          system,
+          messages: wireMsgs,
+        };
+      };
+
+      // Extract the exact wire prefix up to and including a given message index's cache_control block
+      // (everything Anthropic hashes to determine a prompt-cache hit).
+      const cachedPrefixThrough = (
+        payload: { tools: unknown; system: unknown; messages: Array<{ role: string; content: Array<Record<string, unknown>> }> },
+        msgIdx: number,
+      ): string => {
+        const prefixMessages = payload.messages.slice(0, msgIdx).map((m) => ({
+          role: m.role,
+          content: m.content.map(({ cache_control: _cc, ...rest }) => rest),
+        }));
+        const target = payload.messages[msgIdx]!;
+        const ccBlockIdx = target.content.findIndex((b) => b.cache_control != null);
+        expect(ccBlockIdx).toBeGreaterThanOrEqual(0);
+        const targetPrefixBlocks = target.content.slice(0, ccBlockIdx + 1).map(({ cache_control: _cc, ...rest }) => rest);
+        return JSON.stringify({
+          tools: payload.tools,
+          system: payload.system,
+          messages: [...prefixMessages, { role: target.role, content: targetPrefixBlocks }],
+        });
+      };
+
+      // Build an over-budget multi-tool conversation where earlier tool steps age past keepRecentSteps=2.
+      const history: Array<{ role: string; content: unknown; toolCallId?: string; toolName?: string }> = [
+        { role: 'user', content: 'Inspect files 1 through 5' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 't1', name: 'read_file' }] },
+        { role: 'toolResult', toolCallId: 't1', toolName: 'read_file', content: [{ type: 'text', text: bigTool('f1') }] },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 't2', name: 'read_file' }] },
+        { role: 'toolResult', toolCallId: 't2', toolName: 'read_file', content: [{ type: 'text', text: bigTool('f2') }] },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 't3', name: 'read_file' }] },
+        { role: 'toolResult', toolCallId: 't3', toolName: 'read_file', content: [{ type: 'text', text: bigTool('f3') }] },
+      ];
+
+      let prevWirePayload: any = null;
+      let prevLastUserIdx = -1;
+
+      // Run 3 consecutive over-budget turns (tight tokenBudget=1000 far below history tokens).
+      for (let turn = 1; turn <= 3; turn++) {
+        if (turn > 1) {
+          history.push(
+            { role: 'assistant', content: [{ type: 'toolCall', id: `t${turn + 2}`, name: 'read_file' }] },
+            { role: 'toolResult', toolCallId: `t${turn + 2}`, toolName: 'read_file', content: [{ type: 'text', text: bigTool(`f${turn + 2}`) }] },
+          );
+        }
+        const assembled = await engine.assemble({
+          ...ref,
+          turnId: `turn-${turn}`,
+          messages: history,
+          tokenBudget: 1000,
+          prompt: `Step ${turn}`,
+        });
+        const baseWire = toAnthropicWirePayload(assembled.messages, assembled.systemPromptAddition);
+        const hookRes = hooks.before_model_request(
+          {
+            runtime: 'embedded',
+            requestKind: 'turn',
+            provider: 'anthropic',
+            model: 'claude-opus-5-5',
+            payload: baseWire,
+          },
+          { ...ref, runId: `run-${turn}`, agentId: 'main', workspaceDir: ws },
+        ) as { payload: typeof baseWire } | undefined;
+        expect(hookRes?.payload).toBeDefined();
+        const sent = hookRes!.payload;
+
+        // 1. Existing per-block cache_control markers on trailing two user messages (length-3 and length-1) are preserved!
+        const lastIdx = sent.messages.length - 1;
+        const prevUserIdx = sent.messages.length - 3;
+        expect(sent.messages[prevUserIdx]!.content.at(-1)?.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
+        expect(sent.messages[lastIdx]!.content[sent.messages[lastIdx]!.content.length - 2]?.cache_control).toEqual({
+          type: 'ephemeral',
+          ttl: '1h',
+        });
+        // Dynamic tail block sits strictly AFTER the cache_control block and carries NO cache_control itself.
+        const tailBlock = sent.messages[lastIdx]!.content.at(-1)!;
+        expect(String(tailBlock.text)).toContain('<gbrain_turn_context>');
+        expect(tailBlock.cache_control).toBeUndefined();
+
+        // 2. Prefix up to previous turn's cached user breakpoint is 100% BYTE-IDENTICAL across turns!
+        if (prevWirePayload !== null) {
+          expect(cachedPrefixThrough(sent, prevLastUserIdx)).toBe(cachedPrefixThrough(prevWirePayload, prevLastUserIdx));
+        }
+
+        prevWirePayload = sent;
+        prevLastUserIdx = lastIdx;
+      }
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+      rmSync(foldDir, { recursive: true, force: true });
     }
   });
 

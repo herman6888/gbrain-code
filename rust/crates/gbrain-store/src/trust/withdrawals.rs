@@ -3,13 +3,15 @@
 //! A withdrawal says "this claim, at this visibility, about this subject, stays forgotten in this
 //! source". It lives at `t 0x01 source \0 visibility \0 subject \0 fact_hash` with the JSON value
 //! `{"withdrawn_at_us": <i64>}`; the key is the table's primary key. `subject` `*` covers every
-//! subject. `fact_hash` is the claim's fingerprint ([`fact_fingerprint`]); rows from before v174
-//! carry the v1 fingerprint ([`fact_fingerprint_v1`]), and every read matches both.
+//! subject. `fact_hash` uses the validated store fold; [`WithdrawalMatcher`] owns current and legacy forms.
 //!
 //! Deleting a source removes its withdrawals (`ON DELETE CASCADE`, [`remove_source_rows`]). A slug
 //! rename does not move them; the rename callers move them with `moveFactWithdrawalSubject`.
 
-use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1, withdrawal_fingerprints};
+use super::fingerprint::WithdrawalMatcher;
+#[cfg(test)]
+#[cfg(test)]
+use super::fingerprint::native::{fact_fingerprint, fact_fingerprint_v1};
 use crate::access_rules::{AccessRuleRecord, COVERAGE, PendingCoverageRecord, RULE, each};
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
@@ -20,7 +22,7 @@ use crate::links::no_nul;
 use crate::sources::require_source;
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The byte after `keys::TRUST` that marks a withdrawal.
 pub(crate) const WITHDRAWAL: u8 = 0x01;
@@ -178,7 +180,7 @@ pub(crate) fn source_withdrawals(read: &dyn KvRead, source_id: &str) -> Result<V
 }
 
 /// Every withdrawal of `source_id` at `visibility` whose hash is one of `claim`'s
-/// [`withdrawal_fingerprints`], as its subject and the time it was made: the rows
+/// [`WithdrawalMatcher::hashes`], as its subject and the time it was made: the rows
 /// `gbrain_preserve_fact_withdrawal` reads. A Postgres primary on `en_US.utf8` matches its own
 /// locale's fingerprints, and a shadow seed copies those hashes as they are, so they match here too.
 pub(crate) fn withdrawals_of(
@@ -187,34 +189,100 @@ pub(crate) fn withdrawals_of(
     visibility: &str,
     claim: &str,
 ) -> Result<Vec<(String, i64)>> {
-    let hashes = withdrawal_fingerprints(claim);
-    let mut prefix = key(&[source_id, visibility]);
-    prefix.push(0);
-    let mut found = Vec::new();
-    scan_prefix(read, &prefix, false, &mut |k, _| {
-        if let Some(rest) = k
-            .get(prefix.len()..)
-            .and_then(|b| std::str::from_utf8(b).ok())
-            && let Some((subject, hash)) = rest.rsplit_once('\0')
-            && hashes.iter().any(|h| h == hash)
-        {
-            found.push((subject.to_string(), hash.to_string()));
-        }
-        true
-    })?;
-    let mut out = Vec::with_capacity(found.len());
-    for (subject, hash) in found {
-        if let Some(at) = at(read, &[source_id, visibility, &subject, &hash])? {
-            out.push((subject, at));
-        }
+    VisibilityLedger::read(read, source_id, visibility)?.withdrawals_of(read, claim)
+}
+
+/// The withdrawal keys of one `(source_id, visibility)`, read in one scan and grouped by fingerprint, so a caller
+/// that checks many claims answers each [`withdrawals_of`] with direct lookups instead of a new ledger scan.
+pub(crate) struct VisibilityLedger {
+    source_id: String,
+    visibility: String,
+    /// Each fingerprint's rows as (key-order position, subject).
+    by_hash: HashMap<String, Vec<(usize, String)>>,
+}
+
+impl VisibilityLedger {
+    pub(crate) fn read(read: &dyn KvRead, source_id: &str, visibility: &str) -> Result<Self> {
+        let mut prefix = key(&[source_id, visibility]);
+        prefix.push(0);
+        let mut by_hash: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+        let mut position = 0;
+        scan_prefix(read, &prefix, false, &mut |k, _| {
+            if let Some(rest) = k
+                .get(prefix.len()..)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                && let Some((subject, hash)) = rest.rsplit_once('\0')
+            {
+                by_hash
+                    .entry(hash.to_string())
+                    .or_default()
+                    .push((position, subject.to_string()));
+                position += 1;
+            }
+            true
+        })?;
+        Ok(Self {
+            source_id: source_id.to_string(),
+            visibility: visibility.to_string(),
+            by_hash,
+        })
     }
-    Ok(out)
+
+    /// [`withdrawals_of`] for `claim` from this ledger, in key order.
+    pub(crate) fn withdrawals_of(
+        &self,
+        read: &dyn KvRead,
+        claim: &str,
+    ) -> Result<Vec<(String, i64)>> {
+        let hashes = WithdrawalMatcher::load(read)?.hashes(claim);
+        let mut found: Vec<(usize, &str, &str)> = hashes
+            .iter()
+            .filter_map(|hash| self.by_hash.get(hash).map(|rows| (hash, rows)))
+            .flat_map(|(hash, rows)| {
+                rows.iter()
+                    .map(move |(position, subject)| (*position, subject.as_str(), hash.as_str()))
+            })
+            .collect();
+        found.sort_unstable_by_key(|(position, _, _)| *position);
+        let mut out = Vec::with_capacity(found.len());
+        for (_, subject, hash) in found {
+            if let Some(at) = at(read, &[&self.source_id, &self.visibility, subject, hash])? {
+                out.push((subject.to_string(), at));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The [`VisibilityLedger`] of each `(source_id, visibility)` a scan over many facts meets, each read once on first use.
+#[derive(Default)]
+pub(crate) struct LedgerCache(HashMap<(String, String), VisibilityLedger>);
+
+impl LedgerCache {
+    /// [`withdrawals_of`], reading the fact's ledger only the first time this cache meets its source and visibility.
+    pub(crate) fn withdrawals_of(
+        &mut self,
+        read: &dyn KvRead,
+        source_id: &str,
+        visibility: &str,
+        claim: &str,
+    ) -> Result<Vec<(String, i64)>> {
+        let slot = (source_id.to_string(), visibility.to_string());
+        let ledger = match self.0.entry(slot) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(VisibilityLedger::read(read, source_id, visibility)?)
+            }
+        };
+        ledger.withdrawals_of(read, claim)
+    }
 }
 
 /// `EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $source AND w.visibility =
 /// $visibility AND w.fact_hash IN (gbrain_fact_fingerprint(claim), gbrain_fact_fingerprint_v1(claim))
-/// AND (w.subject = '*' OR w.subject = entity))`, over every [`withdrawal_fingerprints`] hash: a NULL
+/// AND (w.subject = '*' OR w.subject = entity))`, over every [`WithdrawalMatcher::hashes`] hash: a NULL
 /// entity matches only `*`.
+#[cfg(test)]
 pub(crate) fn withdrawn_claim(
     read: &dyn KvRead,
     source_id: &str,
@@ -222,7 +290,26 @@ pub(crate) fn withdrawn_claim(
     claim: &str,
     entity: Option<&str>,
 ) -> Result<bool> {
-    for hash in withdrawal_fingerprints(claim) {
+    withdrawn_claim_with_matcher(
+        read,
+        &WithdrawalMatcher::load(read)?,
+        source_id,
+        visibility,
+        claim,
+        entity,
+    )
+}
+
+/// [`withdrawn_claim`] with a matcher loaded for the caller's read snapshot.
+pub(crate) fn withdrawn_claim_with_matcher(
+    read: &dyn KvRead,
+    matcher: &WithdrawalMatcher,
+    source_id: &str,
+    visibility: &str,
+    claim: &str,
+    entity: Option<&str>,
+) -> Result<bool> {
+    for hash in matcher.hashes(claim) {
         for who in std::iter::once("*").chain(entity) {
             if at(read, &[source_id, visibility, who, &hash])?.is_some() {
                 return Ok(true);
@@ -374,8 +461,8 @@ impl Store {
             ],
         )?;
         let read = self.read()?;
-        let v1 = fact_fingerprint_v1(claim);
-        for hash in [fact_hash, v1.as_str()] {
+        let hashes = WithdrawalMatcher::load(&*read)?.lookup_hashes(claim, fact_hash);
+        for hash in &hashes {
             for who in ["*", subject] {
                 if at(&*read, &[source_id, visibility, who, hash])?.is_some() {
                     return Ok(true);
@@ -409,7 +496,7 @@ impl Store {
         )?;
         let read = self.read()?;
         let visibilities: Vec<&str> = visibility.map_or(VISIBILITIES.to_vec(), |v| vec![v]);
-        let hashes = [fact_fingerprint(claim), fact_fingerprint_v1(claim)];
+        let hashes = WithdrawalMatcher::load(&*read)?.hashes(claim);
         for vis in &visibilities {
             for hash in &hashes {
                 for who in std::iter::once("*").chain(entity_slug).chain(member_page) {
@@ -457,9 +544,9 @@ impl Store {
                 ))
             })?,
         };
-        let hash = fact_fingerprint(claim);
         self.write(|tx| {
             require_source(tx, source_id)?;
+            let hash = WithdrawalMatcher::load(tx)?.current(claim);
             let k = key(&[source_id, visibility, subject, &hash]);
             if tx.get(&k)?.is_some() {
                 return Ok(false);
@@ -487,9 +574,10 @@ impl Store {
             no_nul(op, &[("claim", &c.claim), ("visibility", &c.visibility)])?;
         }
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let mut earliest: BTreeMap<i64, i64> = BTreeMap::new();
         for c in claims {
-            let hashes = [fact_fingerprint(&c.claim), fact_fingerprint_v1(&c.claim)];
+            let hashes = matcher.hashes(&c.claim);
             let mut seen: Vec<i64> = Vec::new();
             match subject {
                 Some(subject) => {
@@ -644,34 +732,43 @@ impl Store {
                 "{op}: LIMIT must not be negative"
             )));
         }
-        let read = self.read()?;
-        let prefix = source_prefix(source_id);
-        let mut rows = Vec::new();
-        scan_prefix(&*read, &prefix, false, &mut |k, _| {
-            if let Some((visibility, subject, fact_hash)) = split(k, prefix.len()) {
-                rows.push(WithdrawalKey {
-                    visibility,
-                    fact_hash,
-                    subject,
-                });
-            }
-            true
-        })?;
-        rows.sort_by(|a, b| {
-            (
-                a.visibility.as_bytes(),
-                a.fact_hash.as_bytes(),
-                a.subject.as_bytes(),
-            )
-                .cmp(&(
-                    b.visibility.as_bytes(),
-                    b.fact_hash.as_bytes(),
-                    b.subject.as_bytes(),
-                ))
-        });
+        let mut rows = fact_withdrawal_keys(&*self.read()?, source_id)?;
         rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(rows)
     }
+}
+
+/// Every withdrawal key of the source in `read`, ordered by visibility, fact hash and subject bytes: the rows of
+/// `listFactWithdrawalKeys`, for a caller that must read them in the snapshot it read its fact from.
+pub(crate) fn fact_withdrawal_keys(
+    read: &dyn KvRead,
+    source_id: &str,
+) -> Result<Vec<WithdrawalKey>> {
+    let prefix = source_prefix(source_id);
+    let mut rows = Vec::new();
+    scan_prefix(read, &prefix, false, &mut |k, _| {
+        if let Some((visibility, subject, fact_hash)) = split(k, prefix.len()) {
+            rows.push(WithdrawalKey {
+                visibility,
+                fact_hash,
+                subject,
+            });
+        }
+        true
+    })?;
+    rows.sort_by(|a, b| {
+        (
+            a.visibility.as_bytes(),
+            a.fact_hash.as_bytes(),
+            a.subject.as_bytes(),
+        )
+            .cmp(&(
+                b.visibility.as_bytes(),
+                b.fact_hash.as_bytes(),
+                b.subject.as_bytes(),
+            ))
+    });
+    Ok(rows)
 }
 
 /// The watermark's folder access digest, as the SQL renders it: `md5` of every folder rule as

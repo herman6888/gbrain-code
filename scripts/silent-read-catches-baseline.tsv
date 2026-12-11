@@ -92,8 +92,6 @@ src/commands/doctor/checks/calibration.ts#checkContextualRetrievalCoverage	catch
 src/commands/doctor/checks/calibration.ts#checkGradeConfidenceDrift	capability_refusal_swallowed	1
 src/commands/doctor/checks/calibration.ts#checkHiddenBySearchPolicy	capability_refusal_swallowed	1
 src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	capability_refusal_swallowed	2
-src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	catch_empty	1	audit health-5: link_resolution_opportunity answers ok "Skipped"
-src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	promise_catch_empty	1
 src/commands/doctor/checks/calibration.ts#checkSubagentHealth	capability_refusal_swallowed	1
 src/commands/doctor/checks/calibration.ts#checkVoiceGateHealth	capability_refusal_swallowed	1
 src/commands/doctor/checks/captured-facts.ts#capturedFactsCheck	capability_refusal_swallowed	1
@@ -101,11 +99,8 @@ src/commands/doctor/checks/chat-fallback.ts#checkChatFallbackChain	catch_empty	2
 src/commands/doctor/checks/chat-fallback.ts#userCapKeys	catch_empty	1
 src/commands/doctor/checks/connectors.ts#connectorsHealthCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/connectors.ts#connectorsHealthCheck	catch_empty	1
-src/commands/doctor/checks/consolidation-cycle.ts#checkPoolBudget	catch_empty	1	audit health-5: pool_budget answers ok "Skipped"
 src/commands/doctor/checks/consolidation-cycle.ts#checkSyncConsolidation	capability_refusal_swallowed	1
 src/commands/doctor/checks/content-quality.ts#runContentSanity	capability_refusal_swallowed	4
-src/commands/doctor/checks/content-quality.ts#runContentSanity	catch_empty	1	audit health-5: scraper_junk_pages and content_sanity_audit_recent answer ok "Skipped"
-src/commands/doctor/checks/content-quality.ts#runContentSanity	promise_catch_empty	2
 src/commands/doctor/checks/content-quality.ts#runFrontmatter>dbPageCountForSource	capability_refusal_swallowed	1
 src/commands/doctor/checks/content-quality.ts#runFrontmatter>dbPageCountForSource	catch_empty	1
 src/commands/doctor/checks/content-quality.ts#runQuarantine	capability_refusal_swallowed	2
@@ -146,7 +141,6 @@ src/commands/doctor/checks/embedding-health.ts#runEmbeddingProvider	capability_r
 src/commands/doctor/checks/embedding-health.ts#runEmbeddingProvider	catch_empty	4
 src/commands/doctor/checks/embedding-health.ts#runEmbeddingQueryPrefix	catch_empty	1
 src/commands/doctor/checks/embedding-identity.ts#runEmbeddingIdentity	capability_refusal_swallowed	1
-src/commands/doctor/checks/embedding-plane.ts#embeddingPlaneDisagreementCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/engine-fit.ts#pgliteScaleCheck	catch_empty	1
 src/commands/doctor/checks/entity-duplicates.ts#runPersonTitleDuplicates	capability_refusal_swallowed	1
 src/commands/doctor/checks/extraction-input.ts#runExtractionInputTruncatedCheck	capability_refusal_swallowed	2
@@ -196,7 +190,6 @@ src/commands/doctor/checks/google-calendar.ts#googleCalendarReadableCheck	capabi
 src/commands/doctor/checks/grant-new-ops.ts#checkGrantNewOps	capability_refusal_swallowed	1
 src/commands/doctor/checks/grant-new-ops.ts#checkGrantNewOps	catch_empty	1
 src/commands/doctor/checks/graph-embedding.ts#checkBrainstormHealth	capability_refusal_swallowed	2
-src/commands/doctor/checks/graph-embedding.ts#checkBrainstormHealth	catch_empty	2
 src/commands/doctor/checks/graph-embedding.ts#checkEmbeddingWidthConsistency	catch_empty	1
 src/commands/doctor/checks/graph-embedding.ts#checkFactsEmbeddingWidthConsistency	catch_empty	1
 src/commands/doctor/checks/graph-embedding.ts#checkGraphSignalsCoverage	capability_refusal_swallowed	1
@@ -223,7 +216,7 @@ src/commands/doctor/checks/knowledge-health.ts#runSalience	capability_refusal_sw
 src/commands/doctor/checks/legacy-job-authority.ts#runLegacyJobAuthority	promise_catch_empty	1
 src/commands/doctor/checks/local-audits.ts#runDefaultSourcePath	catch_empty	1
 src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	capability_refusal_swallowed	1
-src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	catch_empty	9	includes audit health-5: progressive_batch_audit_health answers ok "Skipped"; the other catches here are not named in the audit
+src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	catch_empty	8	includes audit health-5: progressive_batch_audit_health answers ok "Skipped"; the other catches here are not named in the audit
 src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	promise_catch_empty	2
 src/commands/doctor/checks/local-audits.ts#runHomeDirInWorktree	catch_empty	1
 src/commands/doctor/checks/local-audits.ts#runStubGuard	catch_empty	2
@@ -274,7 +267,6 @@ src/commands/doctor/checks/queue-jobs.ts#checkBatchRetryHealth	catch_empty	1
 src/commands/doctor/checks/queue-jobs.ts#computeOrphanedPrivateQueueCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/queue-jobs.ts#computePgliteQueueHealth	capability_refusal_swallowed	1
 src/commands/doctor/checks/queue-jobs.ts#computeQueueHealthCheck	catch_empty	1
-src/commands/doctor/checks/queue-jobs.ts#computeWedgedQueueCheck	catch_empty	1	audit health-5: wedged_queue answers ok "Skipped" (the audit lists it at queue-jobs.ts:537)
 src/commands/doctor/checks/routing-federation.ts#checkAutopilotLockScope	catch_empty	1
 src/commands/doctor/checks/routing-federation.ts#checkOauthClientScopeHealth	capability_refusal_swallowed	3
 src/commands/doctor/checks/routing-federation.ts#checkOauthConfidentialHealth	capability_refusal_swallowed	1
@@ -287,7 +279,6 @@ src/commands/doctor/checks/schema-health.ts#readBacklogAge	catch_empty	1
 src/commands/doctor/checks/schema-health.ts#runEmbeddings	catch_empty	1
 src/commands/doctor/checks/search-eval.ts#checkEmbeddingMigrationState	catch_empty	1
 src/commands/doctor/checks/search-eval.ts#checkEvalDrift	catch_empty	1
-src/commands/doctor/checks/search-eval.ts#checkSearchMode	catch_empty	1	audit health-5: search_mode answers ok "Could not read search mode config"
 src/commands/doctor/checks/search-eval.ts#checkSubagentCapability	catch_empty	1
 src/commands/doctor/checks/search-eval.ts#checkSubagentCapability	promise_catch_empty	1
 src/commands/doctor/checks/search-eval.ts#computeConversationFactsBacklogCheck	capability_refusal_swallowed	1
@@ -472,7 +463,6 @@ src/commands/pages-status.ts#readGitView	catch_empty	1
 src/commands/protocol.ts#runConformanceCommand	catch_empty	1
 src/commands/providers.ts#runTest	catch_empty	1
 src/commands/quarantine.ts#runScan	catch_empty	1
-src/commands/recall.ts#splitMayMatch	capability_refusal_swallowed	1
 src/commands/reindex-multimodal.ts#loadCheckpoint	catch_empty	1
 src/commands/reindex-multimodal.ts#runReindexMultimodal	promise_catch_empty	1
 src/commands/reindex-synopsis.ts#runReindexSynopsis	catch_empty	1
@@ -515,7 +505,6 @@ src/commands/setup-brain-layout.ts#countNotes>walk	catch_empty	1
 src/commands/setup-brain-layout.ts#noteTitle	catch_empty	1
 src/commands/setup-openclaw-wakeshift.ts#openclawGatewayBind	catch_empty	1
 src/commands/setup-serves.ts#isScript	catch_empty	1
-src/commands/setup.ts#exposureServesVia	catch_empty	1
 src/commands/shared-exposure-local.ts#claudeCodeChannelPlugins	catch_empty	1
 src/commands/skillify-check.ts#recentlyModified	catch_empty	1
 src/commands/skillify-check.ts#runSkillifyCheckTarget	catch_empty	1
@@ -690,7 +679,6 @@ src/core/backoff.ts#getMemoryUsage	catch_empty	1
 src/core/backup/coverage.ts#brainMaturity	capability_refusal_swallowed	1
 src/core/backup/coverage.ts#computeBackupCoverage	catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
 src/core/backup/coverage.ts#computeBackupCoverage	promise_catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
-src/core/backup/coverage.ts#countLivePages	capability_refusal_swallowed	1
 src/core/backup/coverage.ts#countLivePages	catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
 src/core/backup/coverage.ts#maybeRefreshBackupStatusInProcess	catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
 src/core/backup/coverage.ts#maybeRefreshBackupStatusInProcess	promise_catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
@@ -914,7 +902,6 @@ src/core/cycle/attribution-checks.ts#attributionChecksEnabled	catch_empty	1
 src/core/cycle/base-phase.ts#BaseCyclePhase.resolveBudgetUsd	promise_catch_empty	1	landed on master (#10033) after this guard was written; known debt, fix by a typed degraded marker
 src/core/cycle/bookkeeping-gc.ts#runPhaseBookkeepingGc	catch_empty	1
 src/core/cycle/budget-meter.ts#loadAllowUnpriced	promise_catch_empty	1
-src/core/cycle/concept-publication.ts#prepareManagedConcept	catch_empty	1
 src/core/cycle/connector-atoms.ts#connectorAtomPagesEnabled	promise_catch_empty	1
 src/core/cycle/decide-datasets.ts#registerWritePathDatasets<anon@2>	catch_empty	1
 src/core/cycle/decide-slot.ts#resolveCycleDecideSlot	promise_catch_empty	1
@@ -941,7 +928,6 @@ src/core/cycle/extract-atoms.ts#runPhaseExtractAtoms	catch_empty	2
 src/core/cycle/extract-atoms.ts#runPhaseExtractAtoms>recordItemFailureCount	capability_refusal_swallowed	1
 src/core/cycle/extract-atoms.ts#tombstonedTranscriptsForHashes	capability_refusal_swallowed	1
 src/core/cycle/filing-rules.ts#loadFromCandidates	catch_empty	1
-src/core/cycle/filing-rules.ts#resolveBrainRepoPath	capability_refusal_swallowed	1
 src/core/cycle/filing-rules.ts#resolveBrainRepoPath	catch_empty	1
 src/core/cycle/grade-takes.ts#GradeTakesPhase.process	capability_refusal_swallowed	1
 src/core/cycle/grade-takes.ts#GradeTakesPhase.process	promise_catch_empty	1
@@ -1027,6 +1013,7 @@ src/core/embedding-readiness.ts#prepareEmbeddingProjections	capability_refusal_s
 src/core/embedding-restamp.ts#restampCurrentSpaceSignatures	capability_refusal_swallowed	1
 src/core/embedding-state.ts#keylessFix	catch_empty	1
 src/core/engine-sql/chunks.ts#upsertChunksOnce	catch_empty	1
+src/core/engine-sql/embedding-catalog.ts#readEmbeddingIdentity	promise_catch_empty	1	moved from src/core/stored-embedding-identity.ts#readStoredEmbeddingIdentity; the model read stays best-effort
 src/core/enrichment-service.ts#writeManagedEntities<anon@4>	capability_refusal_swallowed	1
 src/core/entities/identity-decisions.ts#parseDecisionFile	catch_empty	1
 src/core/entities/resolve-on-save.ts#resolveExtractedEntitiesForSave	capability_refusal_swallowed	1
@@ -1081,7 +1068,7 @@ src/core/facts/fence-write.ts#writeFactsToFence<anon@2>	capability_refusal_swall
 src/core/facts/forget.ts#forgetFactInFence>mirrorWithdrawal<anon@1>	catch_empty	1
 src/core/facts/held-fact-move.ts#holdingPageFor	capability_refusal_swallowed	1
 src/core/facts/held-fact-move.ts#moveHeldFacts	capability_refusal_swallowed	1
-src/core/facts/held-fact-move.ts#planningView>get<anon@1>	capability_refusal_swallowed	1
+src/core/facts/held-fact-move.ts#planningView>boundedRaw	capability_refusal_swallowed	1	kept: the bounded executor only reaches the store's own member, and #6318 caps its runtime; the catch there rethrows typed refusals
 src/core/facts/meta-hook.ts#getBrainHotMemoryMeta	promise_catch_empty	1
 src/core/facts/meta-hook.ts#readHotMemorySessionOnly	promise_catch_empty	1
 src/core/facts/notability-filter.ts#resolvePageWriteNotabilityFilter	promise_catch_empty	1
@@ -1093,8 +1080,7 @@ src/core/facts/reconcile-watermark.ts#readFactsReconcileBacklog	capability_refus
 src/core/facts/reconcile-watermark.ts#readFactsReconcileBacklog	promise_catch_empty	1
 src/core/facts/supersession-threshold.ts#readSupersessionThreshold	promise_catch_empty	1
 src/core/facts/unfenced-facts.ts#fenceDatabaseOnlyPage	capability_refusal_swallowed	1
-src/core/facts/unfenced-facts.ts#fenceFilePage>write<anon@1>	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
-src/core/facts/write-single.ts#expireSuperseded	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
+src/core/facts/write-single.ts#expireSuperseded	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/facts/writeback-audience.ts#classifyBrainAudience	capability_refusal_swallowed	2
 src/core/facts/writeback-audience.ts#classifyBrainAudience	catch_empty	1
 src/core/facts/writeback-audience.ts#classifyBrainAudience	promise_catch_empty	1
@@ -1165,7 +1151,6 @@ src/core/google/people-calendar-sweep.ts#contactPageRelPathByContactId	capabilit
 src/core/grants/service.ts#readClientCatalogProvenance	catch_empty	1
 src/core/guests/admission.ts#refuseRemoteGuestDelete	capability_refusal_swallowed	1
 src/core/guests/derived.ts#withoutGuestSources	catch_empty	1
-src/core/guests/marker.ts#brainHasGuestSource	capability_refusal_swallowed	1
 src/core/guests/marker.ts#loadGuestMarks	catch_empty	1
 src/core/harness/shared-skills.ts#installSharedSkillsConnection	promise_catch_empty	1
 src/core/health-memo.ts#readGeneration	catch_empty	1
@@ -1188,7 +1173,6 @@ src/core/ingestion/applied-captures.ts#purgeStaleAppliedCaptures	capability_refu
 src/core/ingestion/applied-captures.ts#purgeStaleAppliedCaptures	catch_empty	1
 src/core/ingestion/sources/gstack-learnings.ts#GstackLearningsSource.discoverPaths	catch_empty	1
 src/core/last-retrieved.ts#isTrackingEnabled	catch_empty	1
-src/core/last-retrieved.ts#startBump<anon@1>	capability_refusal_swallowed	1
 src/core/line-grammar-config.ts#describeLineGrammarChange	promise_catch_empty	1
 src/core/line-grammar.ts#effectiveRangesEnabled>read	promise_catch_empty	1
 src/core/line-grammar.ts#lineGrammarOptions>read	promise_catch_empty	1
@@ -1317,7 +1301,6 @@ src/core/onboard/checks.ts#safeCount	capability_refusal_swallowed	1
 src/core/onboard/checks.ts#safeCount	catch_empty	1
 src/core/onboard/checks.ts#sampleVisibleEntityCoverage	capability_refusal_swallowed	1
 src/core/onboard/impact-capture.ts#captureMetric	capability_refusal_swallowed	1
-src/core/onboard/impact-capture.ts#writeImpactLogRow	capability_refusal_swallowed	1
 src/core/onboard/mcp-onboarding.ts#cachePath	catch_empty	1
 src/core/onboard/mcp-onboarding.ts#readPersisted	catch_empty	1
 src/core/onboard/writeback-nudge.ts#writebackAskApplies	catch_empty	2
@@ -1355,7 +1338,6 @@ src/core/ops/search-type-filter.ts#reconcileTypeFilter	capability_refusal_swallo
 src/core/ops/search.ts#emitFanoutNotices	promise_catch_empty	1
 src/core/ops/search.ts#evidenceOutput<anon@1>	promise_catch_empty	1	audit contract-10: the pageTrust lookup failure is dropped
 src/core/ops/search.ts#hasUnsealedPagesInScope	catch_empty	1
-src/core/ops/search.ts#prepareExplainTarget	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/ops/search.ts#query.handler	catch_empty	1
 src/core/ops/search.ts#query.handler	promise_catch_empty	2
 src/core/ops/search.ts#resolveSnippetCap	catch_empty	1
@@ -1365,7 +1347,6 @@ src/core/ops/sources.ts#sources_status.handler	promise_catch_empty	1
 src/core/ops/sources.ts#whoami.handler	catch_empty	1
 src/core/ops/takes.ts#countMcpResolved	capability_refusal_swallowed	1
 src/core/ops/takes.ts#countMcpResolved	catch_empty	1
-src/core/ops/usage.ts#get_usage.handler	capability_refusal_swallowed	1
 src/core/ops/valid-time-read.ts#amendmentsNotApplied	capability_refusal_swallowed	1
 src/core/ops/valid-time-read.ts#amendmentsNotApplied	promise_catch_empty	1
 src/core/ops/wakeshift.ts#openWatch	capability_refusal_swallowed	1
@@ -1385,8 +1366,8 @@ src/core/pace-mode.ts#loadPaceModeConfig>safeGet	catch_empty	1
 src/core/page-body/projection.ts#projectSegmentedPage	capability_refusal_swallowed	1
 src/core/page-body/projection.ts#projectSegmentedPage	promise_catch_empty	1
 src/core/page-body/projection.ts#rebuildPendingSegmentedProjections	capability_refusal_swallowed	1
-src/core/page-body/segment-derive.ts#continueDerivationPurges	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
-src/core/page-body/segment-derive.ts#continueDerivationPurges>finishParked	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
+src/core/page-body/segment-derive.ts#runDerivationSweep	capability_refusal_swallowed	2	pure extraction move: the two existing refusal catches moved with the sweep implementation; behavior unchanged
+src/core/page-body/segment-derive.ts#runDerivationSweep>finishParked	capability_refusal_swallowed	1	pure extraction move: the existing finishParked refusal catch moved with the sweep implementation; behavior unchanged
 src/core/page-body/streamed-import.ts#importScanned	promise_catch_empty	1
 src/core/page-body/streamed-import.ts#importScanned>apply	promise_catch_empty	1
 src/core/page-embedding-budget.ts#resolvePageEmbedCapUsd	promise_catch_empty	1
@@ -1400,8 +1381,6 @@ src/core/page-state/projections.ts#rebuildPendingPageProjections>runJob	capabili
 src/core/page-state/rename-alias.ts#recordRenameAlias	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/page-state/rename-alias.ts#recordSlugLineAlias	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/page-state/revision-backfill-schema.ts#readState	catch_empty	1
-src/core/page-window/segmented.ts#writeDigest	capability_refusal_swallowed	1
-src/core/page-window/segmented.ts#writeDigest	catch_empty	1
 src/core/persistence/applied-watermark.ts#readAppliedWatermark	promise_catch_empty	3
 src/core/persistence/automatic-sync-policy.ts#automaticGitPullDisabled	promise_catch_empty	1
 src/core/persistence/bounded-reads.ts#BoundedReadSession.close	capability_refusal_swallowed	1
@@ -1590,7 +1569,6 @@ src/core/persistence/sync-status.ts#workingHashOf	catch_empty	1
 src/core/persistence/sync-stop-class.ts#fileUnchangedSinceFreeze	catch_empty	1
 src/core/persistence/sync-tail.ts#runSyncTail	capability_refusal_swallowed	2
 src/core/persistence/sync-tail.ts#runSyncTail	promise_catch_empty	1
-src/core/persistence/sync-tree-reuse.ts#readTreeLevelReusing	promise_catch_empty	1
 src/core/persistence/sync-waivers.ts#unchangedSyncImport	catch_empty	1
 src/core/persistence/sync-waivers.ts#waiveNoopRun	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/sync-waivers.ts#waivePrescreenedRun	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
@@ -1724,7 +1702,6 @@ src/core/schema-pack/best-effort.ts#loadActivePackForLocalEngine	catch_empty	1
 src/core/schema-pack/candidate-audit.ts#readRecentCandidates	catch_empty	1
 src/core/schema-pack/entity-types.ts#resolveTypeFilter	capability_refusal_swallowed	1
 src/core/schema-pack/entity-types.ts#resolveTypeFilter	promise_catch_empty	1
-src/core/schema-pack/lint-rules.ts#extractableEmptyCorpus	capability_refusal_swallowed	1
 src/core/schema-pack/lint-rules.ts#extractableEmptyCorpus	catch_empty	1
 src/core/schema-pack/lint-rules.ts#mutationCountAnomaly	catch_empty	1
 src/core/schema-pack/pack-lock.ts#readLockFile	catch_empty	1
@@ -1737,7 +1714,6 @@ src/core/schema-pack/write-vocabulary.ts#loadActivePackForWriteVocabulary	catch_
 src/core/search/alias-fanout.ts#aliasFanoutMax	promise_catch_empty	1
 src/core/search/alias-fanout.ts#namesOf	promise_catch_empty	1
 src/core/search/alias-fanout.ts#resolveQueryEntities	promise_catch_empty	2
-src/core/search/alias-fanout.ts#resolveQueryEntities<anon@2>	capability_refusal_swallowed	1
 src/core/search/alias-fanout.ts#resolveQueryEntities<anon@2>	promise_catch_empty	1
 src/core/search/alias-fanout.ts#titleOf	promise_catch_empty	1
 src/core/search/alias-fanout.ts#withAliasFanOut	promise_catch_empty	1
@@ -1749,7 +1725,6 @@ src/core/search/collapse.ts#readPageFacts	catch_empty	1
 src/core/search/collapse.ts#readTarget	catch_empty	1
 src/core/search/collapse.ts#resolveBareTarget	catch_empty	1
 src/core/search/decide-stage.ts#calibrationState	promise_catch_empty	1
-src/core/search/dedup.ts#segmentRegions	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/search/dedup.ts#segmentRegions	catch_empty	1
 src/core/search/embedding-column.ts#getEmbeddingColumnRegistry	catch_empty	1
 src/core/search/embedding-column.ts#isCacheSafe	catch_empty	1
@@ -1800,9 +1775,6 @@ src/core/search/mode.ts#loadSearchModeConfig>safeGet	catch_empty	1
 src/core/search/modes-report.ts#buildModesReport	catch_empty	1
 src/core/search/page-rank-cut.ts#readConfig	catch_empty	1
 src/core/search/private-visibility.ts#remotePrivacyRelaxed	catch_empty	1
-src/core/search/projection-readiness.ts#probeUncached	capability_refusal_swallowed	1
-src/core/search/projection-readiness.ts#readinessGeneration	capability_refusal_swallowed	1
-src/core/search/projection-readiness.ts#readinessGeneration	catch_empty	1
 src/core/search/projection-statistics.ts#analyzeChunkColumns	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/search/projection-statistics.ts#chunkStatisticsStillCurrent	catch_empty	1
 src/core/search/projection-statistics.ts#refreshChunkStatistics	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
@@ -1824,10 +1796,6 @@ src/core/search/query-cache.ts#loadCacheConfig	capability_refusal_swallowed	1
 src/core/search/query-cache.ts#loadCacheConfig	catch_empty	1
 src/core/search/query-intent.ts#loadEngineIntentPatterns	catch_empty	1
 src/core/search/remote-page-cap.ts#remotePageCap	promise_catch_empty	1
-src/core/search/retrieval-coverage.ts#countInScope	capability_refusal_swallowed	1
-src/core/search/retrieval-coverage.ts#countInScope	catch_empty	1
-src/core/search/retrieval-coverage.ts#countProjectionRebuild	capability_refusal_swallowed	1
-src/core/search/retrieval-coverage.ts#countProjectionRebuild	catch_empty	1
 src/core/search/saved-facts-match.ts#headStems	capability_refusal_swallowed	1
 src/core/search/saved-facts-match.ts#headStems	promise_catch_empty	1
 src/core/search/saved-facts-match.ts#matchingSavedFacts	capability_refusal_swallowed	1
@@ -1964,7 +1932,6 @@ src/core/storage-manifest/adopt.ts#applyFinalize	capability_refusal_swallowed	1
 src/core/storage-manifest/adopt.ts#indexShelfCommits	promise_catch_empty	1
 src/core/storage/s3.ts#S3Storage.getContentHash	catch_empty	1
 src/core/storage/s3.ts#S3Storage.uploadFile	promise_catch_empty	1
-src/core/stored-embedding-identity.ts#readStoredEmbeddingIdentity	promise_catch_empty	1
 src/core/surface-audit.ts#writeSurfaceChangeAudit	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/sweep.ts#bankSegmentLinks	catch_empty	2
 src/core/sweep.ts#corpusHasPendingFiles	promise_catch_empty	1
@@ -2111,3 +2078,5 @@ src/shadow/state.ts#readShadowState	catch_empty	1	shadow mode code written befor
 src/core/source-resolver.ts#pickSoleNonDefaultSource	catch_empty	1	the sole-source read is a typed engine member now; the handler is unchanged from the raw read it replaced (it rethrows a capability refusal first)
 src/core/rust-engine.ts#RustEngine._forceEnd	promise_catch_empty	2	Rust landing part B (transactions): Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
 src/core/rust-engine.ts#RustEngine._openGatedTransaction	promise_catch_empty	4	Rust landing part B (transactions): Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
+src/core/page-window/segmented.ts#writePageViewDigest	capability_refusal_swallowed	1
+src/core/page-window/segmented.ts#writePageViewDigest	catch_empty	1

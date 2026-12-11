@@ -31,9 +31,13 @@
 import { ownerOnlyPageSql } from '../../access/owner-only.ts';
 import {
   currentCallerAccess,
+  ownerReadPolicyFragment,
   privacyAliasSql,
+  callerAccessAllowedSql,
   privatePagesFilterForCaller,
+  remoteReadFloorSql,
   privateSnapshotFilterFragment,
+  readPolicyFragment,
   withCallerAccess,
   withoutCallerAccess,
   privateProvenanceFilterUnderPolicy,
@@ -43,6 +47,7 @@ import {
 import { MEMBER_PAGE_PREFIX } from '../../access/principals.ts';
 import type { HybridSearchOpts, PostFusionOpts } from '../../search/hybrid.ts';
 import type { PageReadScope } from '../../types.ts';
+import type { RetirementPrivacy } from '../../engine-sql/entity-reads.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall } from './common.ts';
 
@@ -57,6 +62,8 @@ export interface StorePrivacyPolicy {
   /** The fact policy's member-page case: the caller's own member page, the one provenance page judged by `identity`. */
   memberPage?: string;
   ownerOnly: StoreOwnerOnly;
+  /** The owner read rule (`ownerReadPolicyFragment`): origins judged by `identity`; privacy.rs `owner_read`. */
+  ownerRead?: boolean;
   /** The remote floor (`remoteProvenanceFloorSql`): the provenance page only, with no entity or holding-page gate. */
   provenanceOnly?: boolean;
   /** A caller record's short member-access form (`CallerAccess.restricted` false); privacy.rs `open`. */
@@ -74,9 +81,10 @@ export interface StorePrivacyPolicy {
  * form (a page of an owner-only source, or a concept or question synthesized from one, is hidden), which a brain at or
  * above that schema version renders, and its v328 form with the login's read mode (always the exact lineage in the store,
  * which has no logins that row security narrows); `closed` is the form below v320 or outside an engine scope (any
- * owner-only source in the brain, or the held flag, hides every page). The part always applies to the no-caller baseline, whatever the other settings say.
+ * owner-only source in the brain, or the held flag, hides every page). The part always applies to the no-caller baseline, whatever the other settings say;
+ * `off` is the owner read rule's (`storeMemberReadPolicy` for the owner), which has no owner-only test.
  */
-export type StoreOwnerOnly = 'lineage' | 'closed';
+export type StoreOwnerOnly = 'lineage' | 'closed' | 'off';
 
 /** Which owner-only form `baseline` renders for the page alias `alias`; a text that holds neither refuses (the store has no third form). */
 function ownerOnlyOf(member: string, baseline: string, alias: string): StoreOwnerOnly {
@@ -170,6 +178,35 @@ export function storeFloorPolicy(member: string): StorePrivacyPolicy {
   refuseMember(member, 'the remote provenance floor for a caller whose labelled-only grant or owner read changes it');
 }
 
+/**
+ * The store page policy of a member page's member: the policy `readMemberPageWithdrawal` judges a backing row's provenance
+ * and entity pages by (GST-2346). A member is judged by `readPolicyFragment('p', identity, true, [])`; the enabled brain
+ * owner by the owner read rule, `ownerReadPolicyFragment('p', identity, [])` (privacy.rs `owner_read`: the identity's
+ * readers and the lineage origin test, then the privacy part, with no owner-only test). Served when the rendered text is
+ * the no-caller rendering of the same fragment (a reader's identity named in the text as written: the fragments drop an
+ * invalid id, which the store would not). A reader who meets a folder rule, and any other caller the rendering widens,
+ * refuse.
+ */
+export function storeMemberReadPolicy(member: string, q: { owner: boolean; identity: readonly string[]; satisfied: readonly string[] }): StorePrivacyPolicy {
+  if (q.satisfied.length > 0) refuseMember(member, 'a member page whose reader meets a folder rule');
+  const fragment = q.owner ? () => ownerReadPolicyFragment('p', q.identity, []) : () => readPolicyFragment('p', q.identity, true, []);
+  const text = normalizeConceptInputs(fragment());
+  const reference = normalizeConceptInputs(withoutCallerAccess(fragment));
+  const named = q.identity.every(id => text.includes(`'${id}'`));
+  if (text !== reference || !named) refuseMember(member, 'a member page read whose policy is not the one the store models');
+  if (!q.owner) return { ...pagePolicyFlags(member, reference), identity: [...q.identity] };
+  if (reference.includes(ownerOnlyPageSql('p', 'closed')) || reference.includes(ownerOnlyPageSql('p', 'fn')) || reference.includes(ownerOnlyPageSql('p', 'mode'))) {
+    refuseMember(member, 'an owner read rule that carries an owner-only test');
+  }
+  return {
+    honorAliases: reference.includes(privacyAliasSql('p')),
+    entityPrivacy: reference.includes(privateSnapshotFilterFragment('p')),
+    ownerOnly: 'off',
+    ownerRead: true,
+    identity: [...q.identity],
+  };
+}
+
 /** The process-setting flags of a rendered fact policy. */
 function factPolicyFlags(member: string, sql: string): StorePrivacyPolicy {
   return {
@@ -209,6 +246,21 @@ export function storePagePolicy(
 ): StorePrivacyPolicy | undefined {
   if (!excludePrivate) return undefined;
   return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), opts);
+}
+
+/** The store page policy a retirement hop applies: caller, remote-floor, member-access, or no policy. */
+export function retirementHopPolicy(privacy: RetirementPrivacy, member = 'readRetirementHop'): StorePrivacyPolicy | undefined {
+  if (privacy === 'none') return undefined;
+  if (privacy === 'caller') return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), { callerReaders: true });
+  if (privacy === 'floor') return storePageTextPolicy(member, () => remoteReadFloorSql('p'), { callerReaders: true });
+  const text = callerAccessAllowedSql('p');
+  const baseline = withoutCallerAccess(() => callerAccessAllowedSql('p'));
+  if (text === baseline) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, baseline, 'p') };
+  const access = currentCallerAccess();
+  const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
+  const canonical = withoutCallerAccess(() => withCallerAccess({ ...readers, hidePrivate: true }, () => callerAccessAllowedSql('p')));
+  if (text === canonical) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, canonical, 'p'), ...readers };
+  refuseMember(member, 'a caller whose member pages, grants or lineage widen the member-access policy');
 }
 
 /**

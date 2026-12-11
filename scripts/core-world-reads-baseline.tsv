@@ -248,6 +248,7 @@ src/core/connectors/providers/claude.ts	module_collection	3	W6: per-engine state
 src/core/connectors/spool.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/consent-cli.ts	process_global	1	W7: process-wide effects move to src/cli
 src/core/consent.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/consent.ts	process_global	1	W7: process-wide effects move to src/cli
 src/core/console-prefix.ts	als_store	3	W2: engine scope (decision E) replaces ad hoc async context
 src/core/content-repair/llm.ts	load_config	1	W6: settings plane out of the core
 src/core/content-repair/llm.ts	process_env	1	W6: settings plane out of the core
@@ -507,6 +508,8 @@ src/core/hardened-git.ts	fs_import	1	W7: filesystem boundary moves to the local 
 src/core/hardened-git.ts	process_env	2	W6: settings plane out of the core
 src/core/hardened-git.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/harness/credentials.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/harness/headers-helper.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/harness/headers-helper.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/harness/install.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/harness/install.ts	process_env	3	W6: settings plane out of the core
 src/core/harness/install.ts	spawn_import	1	W7: process-wide effects move to src/cli
@@ -1245,9 +1248,10 @@ src/core/transcripts/claude-code.ts	fs_import	1	W7: filesystem boundary moves to
 src/core/transcripts/codex-hook-lane.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/codex.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/detect.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/transcripts/detect.ts	process_env	2	W6: settings plane out of the core
+src/core/transcripts/detect.ts	process_env	1	W6: settings plane out of the core
 src/core/transcripts/discover.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/export-json.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/transcripts/gemini-cli.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/grok.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/hermes.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/openclaw.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -1328,3 +1332,4 @@ src/core/usage-ledger/paths.ts	fs_import	1	GST-5756 standalone local usage.sqlit
 src/core/usage-ledger/paths.ts	process_env	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: defaults env when callers omit opts.env to resolve GBRAIN_HOME; stays
 src/core/usage-ledger/queries.ts	fs_import	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: reads on-disk spool-state.json drop counters for status; stays
 src/core/usage-ledger/spool.ts	fs_import	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: manages bounded 0700/0600 JSONL harness spool files; stays
+src/core/rust-engine/relationship-refresh.ts	module_collection	2	Approved per-StoreBrain WeakMap retains fail-soft pack semantics without cross-brain process state or extending store lifetime.

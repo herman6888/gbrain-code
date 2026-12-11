@@ -34,6 +34,8 @@
 //!   (`facts/loops/mutes.rs`). Store formats 6 and older kept them at `F 0x10` beside the take
 //!   purges; `facts/key_split.rs` moves them when such a brain opens. `0x0E` is retired (the
 //!   v0.60.766.0 addon's inline generation ledger, `seed/format_5.rs`); never reuse it.
+//! - `F 0x12 id -> u64`: the store-private monotonic write token for `FactRecord`, used only by
+//!   the fact embedding compare-and-swap.
 //!
 //! No two record kinds may share an `F` sub-tag: `tests/key_registry.rs` fails when they do.
 //! - meta `next_facts_id`: the id sequence. An insert that `ON CONFLICT DO NOTHING` skips still
@@ -57,7 +59,9 @@ pub mod cycle;
 pub mod cycle_fence;
 pub mod doctor;
 pub mod doctor_pages;
+pub mod embed_backfill;
 mod embedding;
+pub mod part7_repair33;
 /// Postgres `md5(text)`, for the timeline retraction check's version digests.
 pub(crate) use embedding::md5_hex;
 pub mod extractor_classify;
@@ -124,6 +128,9 @@ pub mod write_path;
 
 pub use crate::owner_only::OwnerOnlyForm;
 pub(crate) use crate::owner_only::OwnerOnlySources;
+/// Tests pin the native fold; store code reaches a fold only through `WithdrawalMatcher`.
+#[cfg(test)]
+pub(crate) use crate::trust::fingerprint::native::{fact_fingerprint, fact_normalize};
 pub(crate) use fence::jsonb_time;
 pub use fence::{FactRestore, FactSourcePrefix, FenceContext, FenceTarget};
 pub use fence_overlay::{FenceOverlayIncomingRow, FenceOverlayInput, FenceRowKey};
@@ -156,12 +163,12 @@ use crate::links::no_nul;
 use crate::pages::{next_id, read_page};
 use crate::sources::read_source;
 use crate::timeline_queries::timestamptz_text;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::trust::{OriginStamp, StampRow, TrustPolicy, TrustTable, TrustTier, WriteTrust, stamp};
 use crate::write_receipt::WriteReceipt;
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) const ROW: u8 = 0x01;
@@ -171,8 +178,13 @@ const BY_PAGE: u8 = 0x04;
 const FENCE: u8 = 0x05;
 const REFS: u8 = 0x06;
 const STINT: u8 = 0x07;
+/// Store-private monotonic CAS stamp for a fact row. This is deliberately separate from the
+/// JSON record: restoring equal row bytes after an intervening write must not revive a stale
+/// embedding batch token (the Postgres equivalent is `xmin`).
+const WRITE_TOKEN: u8 = 0x12;
 
 pub(crate) const COUNTER: &str = "next_facts_id";
+const WRITE_TOKEN_COUNTER: &str = "next_fact_write_token";
 const TABLE: &str = "facts";
 const FENCE_INDEX: &str = "idx_facts_fence_key";
 const STINT_INDEX: &str = "idx_facts_ontology_stint_dedup";
@@ -410,7 +422,7 @@ impl FactRecord {
     }
 
     /// `rowToFact` before the TypeScript member turns the times into `Date`.
-    fn to_json(&self, fingerprint: bool, created_at_iso: bool) -> Value {
+    fn to_json(&self, fingerprint: Option<&WithdrawalMatcher>, created_at_iso: bool) -> Value {
         let time = |us: Option<i64>| us.map(iso);
         let mut out = Map::new();
         out.insert("id".into(), json!(self.id));
@@ -438,11 +450,8 @@ impl FactRecord {
         out.insert("embedded_text_hash".into(), json!(self.embedded_text_hash));
         out.insert("embedded_at".into(), json!(time(self.embedded_at_us)));
         out.insert("created_at".into(), json!(iso(self.created_at_us)));
-        if fingerprint {
-            out.insert(
-                "fact_fingerprint".into(),
-                json!(fact_fingerprint(&self.fact)),
-            );
+        if let Some(m) = fingerprint {
+            out.insert("fact_fingerprint".into(), json!(m.current(&self.fact)));
         }
         if created_at_iso {
             out.insert("created_at_iso".into(), json!(iso(self.created_at_us)));
@@ -486,6 +495,30 @@ pub(crate) fn fact_key(id: u64) -> Vec<u8> {
     let mut key = vec![keys::FACT, ROW];
     key.extend_from_slice(&id.to_be_bytes());
     key
+}
+
+fn fact_write_token_key(id: u64) -> Vec<u8> {
+    let mut key = vec![keys::FACT, WRITE_TOKEN];
+    key.extend_from_slice(&id.to_be_bytes());
+    key
+}
+
+/// The opaque version a stale embedding batch must present. Rows written before this token was
+/// introduced receive a deterministic legacy value exactly once; any subsequent `write_fact`
+/// replaces it with the monotonic private stamp below.
+pub(crate) fn fact_write_token(read: &dyn KvRead, id: u64) -> Result<Option<String>> {
+    let Some(bytes) = read.get(&fact_key(id))? else {
+        return Ok(None);
+    };
+    if let Some(token) = read.get(&fact_write_token_key(id))? {
+        let token = keys::be8(&token)
+            .ok_or_else(|| StoreError::new(CONSTRAINT_VIOLATION, "bad fact write token"))?;
+        return Ok(Some(token.to_string()));
+    }
+    Ok(Some(format!(
+        "legacy:{}",
+        embedding::md5_hex(&String::from_utf8_lossy(&bytes))
+    )))
 }
 
 fn text_key(tag: u8, parts: &[&str]) -> Vec<u8> {
@@ -664,7 +697,15 @@ pub(crate) fn stint_holder(
 
 /// Fact row `id`, when it exists.
 pub(crate) fn read_fact(read: &dyn KvRead, id: u64) -> Result<Option<FactRecord>> {
+    #[cfg(test)]
+    FACT_ROWS_READ.with(|n| n.set(n.get() + 1));
     get_json(read, &fact_key(id))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The fact rows `read_fact` read on this thread: the probe a test uses to show a read stays on its index.
+    pub(crate) static FACT_ROWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The `facts` row trigger `gbrain_stamp_trust_tier` (`trust::stamp`): the row `new` with the tier
@@ -751,6 +792,8 @@ pub(crate) fn write_fact(
     for (key, unique) in &entries {
         tx.put(key, if unique.is_some() { &id } else { &[] })?;
     }
+    let token = tx.allocate(&keys::meta(WRITE_TOKEN_COUNTER), 1)?;
+    tx.put(&fact_write_token_key(new.id), &token.to_be_bytes())?;
     put_json(tx, &fact_key(new.id), new)
 }
 
@@ -807,6 +850,7 @@ fn delete_fact_unmarked(tx: &mut dyn KvWrite, trust: &WriteTrust, row: &FactReco
         tx.delete(&key)?;
     }
     tx.delete(&fact_key(row.id))?;
+    tx.delete(&fact_write_token_key(row.id))?;
     for referrer in ids_under(tx, &refs_prefix(row.id))? {
         if let Some(old) = read_fact(tx, referrer)? {
             let mut new = old.clone();
@@ -838,6 +882,7 @@ pub(crate) fn remove_fact(
             tx.delete(&key)?;
         }
         tx.delete(&fact_key(row.id))?;
+        tx.delete(&fact_write_token_key(row.id))?;
     }
     Ok(true)
 }
@@ -1041,6 +1086,7 @@ pub(crate) fn pg_lower_char(c: char) -> char {
 }
 
 /// `[[:space:]]` in a Postgres regular expression.
+#[cfg(test)]
 fn pg_space(c: char) -> bool {
     matches!(c as u32, 9..=13 | 32 | 133 | 8192..=8198 | 8200..=8202 | 8232 | 8233 | 8287 | 12288)
 }
@@ -1107,61 +1153,6 @@ pub(crate) fn like(text: &str, pattern: &str, fold: bool) -> Result<bool> {
         }
     }
     Ok(toks[p..].iter().all(|tok| *tok == Tok::Any))
-}
-
-/// Characters `gbrain_fact_normalize` turns into a space (`FINGERPRINT_PUNCTUATION`).
-const FINGERPRINT_PUNCTUATION: &str = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~\u{2018}\u{2019}\u{201a}\u{201c}\u{201d}\u{201e}\u{00ab}\u{00bb}\u{2039}\u{203a}\u{2013}\u{2014}\u{2015}\u{2026}\u{00b7}\u{2022}\u{00a1}\u{00bf}";
-
-/// `gbrain_fact_normalize(text)`: lower-case, punctuation and whitespace runs to one space, a
-/// sentence-ending dot dropped, trimmed.
-pub(crate) fn fact_normalize(text: &str) -> String {
-    let mut spaced = String::with_capacity(text.len());
-    let mut in_space = false;
-    for c in text.chars().map(pg_lower_char) {
-        let c = if FINGERPRINT_PUNCTUATION.contains(c) {
-            ' '
-        } else {
-            c
-        };
-        if pg_space(c) {
-            if !in_space {
-                spaced.push(' ');
-            }
-            in_space = true;
-        } else {
-            spaced.push(c);
-            in_space = false;
-        }
-    }
-    // `\.(?=[. ]|$)` to a space, then `' +'` to one space, then btrim.
-    let chars: Vec<char> = spaced.chars().collect();
-    let mut out = String::with_capacity(spaced.len());
-    let mut last_space = false;
-    for (i, &c) in chars.iter().enumerate() {
-        let c = if c == '.' && chars.get(i + 1).is_none_or(|n| *n == '.' || *n == ' ') {
-            ' '
-        } else {
-            c
-        };
-        if c == ' ' {
-            if !last_space {
-                out.push(' ');
-            }
-            last_space = true;
-        } else {
-            out.push(c);
-            last_space = false;
-        }
-    }
-    out.trim_matches(' ').to_string()
-}
-
-/// `gbrain_fact_fingerprint(text)`: the sha256 hex of `gbrain_fact_normalize(text)`.
-pub(crate) fn fact_fingerprint(text: &str) -> String {
-    Sha256::digest(fact_normalize(text).as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// A `REAL` read back: the shortest decimal that names the stored `f32`, as an `f64`.
@@ -1795,6 +1786,7 @@ impl Store {
         let limit = count_arg(op, "limit", q.limit)?;
         let trust = TrustPolicy::parse(q.min_trust.as_deref(), q.suppress_flagged)?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let now = self.env.now_micros();
         let mut rows = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
@@ -1808,7 +1800,7 @@ impl Store {
         }
         Ok(page_of(rows, key, descending, offset, limit)
             .iter()
-            .map(|r| r.to_json(q.fingerprint, iso_created))
+            .map(|r| r.to_json(q.fingerprint.then_some(&matcher), iso_created))
             .collect())
     }
 
@@ -2065,7 +2057,7 @@ impl Store {
         let key = |r: &FactRecord| r.expired_at_us.or(r.valid_until_us).unwrap_or(i64::MAX);
         Ok(page_of(rows, key, true, 0, limit)
             .iter()
-            .map(|r| r.to_json(false, false))
+            .map(|r| r.to_json(None, false))
             .collect())
     }
 
@@ -2175,13 +2167,13 @@ impl Store {
             return Ok(ranked
                 .iter()
                 .take(k)
-                .map(|(_, r)| r.to_json(false, false))
+                .map(|(_, r)| r.to_json(None, false))
                 .collect());
         }
         let Some(query) = query else {
             return Ok(page_of(rows, |r| r.created_at_us, true, 0, k)
                 .iter()
-                .map(|r| r.to_json(false, false))
+                .map(|r| r.to_json(None, false))
                 .collect());
         };
         // One deep-stack thread for the whole walk when the query is deep, not one per fact.
@@ -2204,7 +2196,7 @@ impl Store {
         Ok(ranked
             .iter()
             .take(k)
-            .map(|(_, r)| r.to_json(false, false))
+            .map(|(_, r)| r.to_json(None, false))
             .collect())
     }
 
@@ -2717,7 +2709,13 @@ fn link_supersessions(
 }
 
 #[cfg(test)]
+mod contest_entity_scan_tests;
+#[cfg(test)]
 mod owner_only_once_tests;
+#[cfg(test)]
+mod replacement_target_snapshot_tests;
+#[cfg(test)]
+mod withdrawal_reader_locale_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2811,7 +2809,7 @@ mod tests {
         };
         assert_eq!(undated.valid_from(), None);
         assert_eq!(undated.at_us(), 700);
-        assert_eq!(undated.to_json(false, false)["valid_from"], Value::Null);
+        assert_eq!(undated.to_json(None, false)["valid_from"], Value::Null);
         // Ranked by when it was saved, never by the sentinel.
         assert_eq!(ranked_time(&undated, 1_000), 700);
         let dated = FactRecord {

@@ -1,8 +1,12 @@
+import type { PurgeVersionBodyQuery, PurgeVersionBodyRow } from '../../engine-sql/segmented-purge-writes.ts';
+import { LARGE_PAGE_VERSIONS_KEPT } from '../../page-body/limits.ts';
+
 /** Page version members (BrainEngine createVersion, getVersions). `revertToVersion` is not served: it reads pages through raw SQL. */
 import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-state/version-types.ts';
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
 import { isAbortedTransaction, storeErrorCode } from '../store-errors.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { throwIfRequestAborted } from '../../request-signal.ts';
 
 /**
  * A segmented page is refused (the store answers `invalid_state` before it writes): PGLite versions it as a reference
@@ -22,4 +26,41 @@ export const getVersions: StoreMember<[slug: string, opts?: GetVersionsOpts<bool
   const scope = takeOptions('getVersions', opts, ['sourceId', 'sourceIds', 'limit', 'includeBody']);
   const rows: PageVersion[] = await storeCall({ member: 'getVersions', slug }, () => brain.getVersions(slug, scope));
   return rows.map((row) => toVersion(row)) as PageVersionRows<boolean>;
+};
+
+function requireInteger(member: string, name: string, value: number): void {
+  if (!Number.isSafeInteger(value)) refuseMember(member, `a ${name} that is not an integer`);
+}
+
+export const readLatestVersionId: StoreMember<[pageId: number], number | null> = async (brain, pageId) => {
+  const member = 'readLatestVersionId';
+  requireInteger(member, 'page id', pageId);
+  return storeCall({ member }, () => brain.readLatestVersionId(pageId));
+};
+
+export const stampVersionChangeReason: StoreMember<[spec: { pageId: number; afterVersionId: number; reason: string }], number> = async (brain, spec) => {
+  const member = 'stampVersionChangeReason';
+  requireInteger(member, 'page id', spec.pageId);
+  requireInteger(member, 'version id', spec.afterVersionId);
+  if (typeof spec.reason !== 'string') refuseMember(member, 'a reason that is not text');
+  return storeCall({ member }, () => brain.stampVersionChangeReason({ pageId: spec.pageId, afterVersionId: spec.afterVersionId, reason: spec.reason }));
+};
+
+export const listPurgeVersionBodies: StoreMember<[query: PurgeVersionBodyQuery], PurgeVersionBodyRow[]> = async (brain, query) =>
+  storeCall({ member: 'listPurgeVersionBodies' }, () => brain.listPurgeVersionBodies({ sourceId: query.sourceId, pageIds: [...query.pageIds],
+    after: query.after, needle: query.needle, escaped: query.escaped }));
+
+/** GST-2497: the holding-page version cap the fence fact append runs (engine-sql/version-prune.ts); answers how many it deleted. */
+export const pruneHoldingPageVersions: StoreMember<[pageId: number], number> = async (brain, pageId) => {
+  const member = 'pruneHoldingPageVersions';
+  requireInteger(member, 'page id', pageId);
+  throwIfRequestAborted(); // a cancelled request deletes no version, as the SQL arms' executor refuses each statement
+  return storeCall({ member }, () => brain.pruneHoldingPageVersions(pageId));
+};
+
+/** The number of saved versions of a page (engine-sql/version-prune.ts countPageVersionRows). */
+export const countPageVersionRows: StoreMember<[pageId: number], number> = async (brain, pageId) => {
+  const member = 'countPageVersionRows';
+  requireInteger(member, 'page id', pageId);
+  return Number(await storeCall({ member }, () => brain.countPageVersionRows(pageId)));
 };

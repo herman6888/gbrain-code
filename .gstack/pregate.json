@@ -1,5 +1,9 @@
 {
   "dependencies": {
+    ".github/actions/cached-rust-addon/action.yml": [
+      "test/rust-engine-aborted-transaction.test.ts",
+      "test/scripts/stress-gate.test.ts"
+    ],
     "admin/e2e/publish-copy-button.pw.ts": [
       "test/publish.test.ts"
     ],
@@ -40,6 +44,9 @@
     ],
     "test/**/*.serial.test.ts": [
       "test/scripts/serial-files.test.ts"
+    ],
+    "test/part7-*-worker.ts": [
+      "test/part7-facts-caller-output-capture.test.ts"
     ],
     "scripts/serial-files.tsv": [
       "test/scripts/serial-files.test.ts"

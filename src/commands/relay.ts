@@ -29,11 +29,25 @@ import {
   RelayListener,
   SUPPORTED_RELAY_HARNESSES,
 } from '../relay/listener.ts';
-import { startRelayMcpServer } from '../relay/mcp-server.ts';
+import { RelayMcpHandler, resolveRelayBindHost, startRelayMcpServer } from '../relay/mcp-server.ts';
+import { relaySanitize } from '../relay/sanitize.ts';
+import { isRfc3339DateTime, validateIntentPayload } from '../relay/schema.ts';
 import { openRelayStore, resolveDefaultRelayDbPath, resolveDefaultRelayDir } from '../relay/store.ts';
-import type { RelayRole } from '../relay/types.ts';
+import { RELAY_ENDPOINT_PATH, RELAY_MAX_BODY_BYTES, type HomeworkSyncEnvelope, type RelayRole, type VideoPermissionDecidedBy, type VideoPermissionDecision } from '../relay/types.ts';
 import { createUpstreamIpcClient, startUpstreamIpcServer } from '../relay/upstream-ipc.ts';
 import { ensureCatalogSigningKey, refreshSignedCatalog } from '../relay/youtube-catalog.ts';
+import { startCombinedRelayServer } from '../relay-session/combined-server.ts';
+import {
+  prepareRelayV2ForCombinedServe,
+  runRelayV2Attach,
+  runRelayV2Canary,
+  runRelayV2Grant,
+  runRelayV2Serve,
+  runRelayV2Session,
+  withRelayV1InitGuard,
+} from './relay-v2.ts';
+import { runRelayV2Webhook } from './relay-v2-webhook.ts';
+import { runRelayV2HookBridge, runRelayV2Worker } from './relay-v2-worker.ts';
 
 function readFlagValue(args: string[], flag: string): string | undefined {
   for (let i = 0; i < args.length; i++) {
@@ -105,6 +119,9 @@ function openStoreFromArgs(args: string[]) {
   const dbPath = readFlagValue(args, '--db-path') ?? process.env.GBRAIN_RELAY_DB_PATH ?? resolveDefaultRelayDbPath();
   const postgresUrl = process.env.GBRAIN_RELAY_POSTGRES_URL;
   const brainDatabaseUrl = process.env.GBRAIN_DATABASE_URL ?? process.env.DATABASE_URL;
+  if (!postgresUrl) {
+    return withRelayV1InitGuard(dbPath, () => openRelayStore({ dbPath, postgresUrl, brainDatabaseUrl }));
+  }
   return openRelayStore({ dbPath, postgresUrl, brainDatabaseUrl });
 }
 
@@ -131,9 +148,16 @@ Subcommands:
   token mint         Mint a per-(device, child) bearer token (stored hashed at rest)
   token list         List minted relay tokens (metadata only)
   token revoke <id>  Revoke a relay token immediately
-  canary             Run the release-SHA isolation canary and record receipt
+  grant <cmd>        Manage Agent Relay v2 cryptographic grants (create|list|revoke)
+  session <cmd>      Control Agent Relay v2 sessions (capabilities|start|list|status|tail|steer|approve|stop|handoff|artifact)
+  attach <id>        Attach to a live Agent Relay v2 SSE session event stream
+  worker <cmd>       Manage/run Agent Relay v2 ACP worker daemon (start|probe|repo)
+  webhook <cmd>      Manage Agent Relay v2 Standard Webhooks (create|list|pause|resume|delete|deliveries|replay)
+  canary [--v2]      Run the release-SHA isolation canary (v1 or --v2 full-closure)
   catalog-refresh    Build & Ed25519-sign a per-age-band YouTube UULF watch catalog
   sync-decision      Ingest one GHome decisionSyncCommand / bobochangDecisionSyncCommand payload
+  homework-push      Push a sanitized per-child Schoology/parent homework snapshot into relay.sqlite
+  digest-list        List stored detailed activity digests for a child profile
   status             Show relay upstream status, active tokens, and canary certification
 
 Key flags:
@@ -152,6 +176,9 @@ Key flags:
                    [--blocked-keywords <csv>] [--daily-limit <min>] [--key-path <file>] [--out <file>]
                    [--version <ver>] [--ttl-hours <n>] [--require-mfk] [--min-duration <sec>] [--no-store] --json
   sync-decision:   [--file <json>] [--queue-id <id>] [--op-id <id>] [--action <act>] [--decision <yes|no|delegated>]
+                   [--bobochang-decision <approved_by_dad|declined_by_dad|...>] [--reply-message <text>] [--video-id <id>]
+  homework-push:   --file <json> [--direct] [--db-path <file>] [--socket <sock>] [--secret-path <file>] [--json]
+  digest-list:     --child <id> [--since <iso>] [--until <iso>] [--limit <1..100>] [--db-path <file>] [--json]
                    [--resolved-at <iso>] [--undoable-until <iso>] [--parent-note <text>]
                    [--resolved-path <file>] [--policy-file <file>] [--direct] --json
   status:          [--harness openclaw] [--host <ip>] [--port <n>] [--allow-public-bind]
@@ -183,6 +210,118 @@ function deploymentFromArgs(args: string[]) {
 }
 
 async function runServe(args: string[]): Promise<void> {
+  const surfaceRaw = readFlagValue(args, '--surface');
+  const hasV2Flag = hasFlag(args, '--v2');
+  if (surfaceRaw !== undefined && surfaceRaw !== 'v1' && surfaceRaw !== 'v2' && surfaceRaw !== 'both') {
+    throw new Error('--surface must be one of: v1, v2, both');
+  }
+  if (hasV2Flag && surfaceRaw === 'v1') {
+    throw new Error('--v2 cannot be combined with --surface v1');
+  }
+  const effectiveSurface = surfaceRaw ?? (hasV2Flag ? 'v2' : 'v1');
+  if (effectiveSurface === 'v2') {
+    await runRelayV2Serve(args);
+    return;
+  }
+  if (effectiveSurface === 'both') {
+    if (hasFlag(args, '--behind-serve') || hasFlag(args, '--funnel')) {
+      throw new Error(
+        'gbrain relay serve --surface both cannot be combined with --behind-serve or --funnel (Relay v1 does not permit proxied internet exposure; run --surface v2 separately for proxied listeners)',
+      );
+    }
+    const explicitHost = readFlagValue(args, '--host');
+    if (!explicitHost) {
+      throw new Error(
+        'gbrain relay serve --surface both requires an explicit --host <ip> (v1 defaults to LAN while v2 defaults to loopback)',
+      );
+    }
+    const deploy = deploymentFromArgs(args);
+    const allowedHosts = readFlagValues(args, '--allowed-host');
+    const tlsCertPath = readFlagValue(args, '--tls-cert');
+    const tlsKeyPath = readFlagValue(args, '--tls-key');
+    const jsonMode = isJsonMode(args);
+    if ((tlsCertPath && !tlsKeyPath) || (!tlsCertPath && tlsKeyPath)) {
+      throw new Error('Both --tls-cert and --tls-key must be provided together');
+    }
+    const tls =
+      tlsCertPath && tlsKeyPath
+        ? { cert: readFileSync(tlsCertPath, 'utf8'), key: readFileSync(tlsKeyPath, 'utf8') }
+        : undefined;
+    const hostname = resolveRelayBindHost(explicitHost, deploy.allowPublicBind);
+    const store = openStoreFromArgs(args);
+    const { socketPath, secretPath } = defaultSocketPaths(args);
+    const v1ReleaseSha = computeRelayReleaseSha(readFlagValue(args, '--release-sha'));
+    const v1ConfigHash = deploy.configHash;
+    let ipcServer: Awaited<ReturnType<typeof startUpstreamIpcServer>> | null = null;
+    let v2Surface: Awaited<ReturnType<typeof prepareRelayV2ForCombinedServe>> | null = null;
+    let combined: ReturnType<typeof startCombinedRelayServer> | null = null;
+    try {
+      v2Surface = await prepareRelayV2ForCombinedServe({ args, host: hostname, port: deploy.port, tls });
+      ipcServer = await startUpstreamIpcServer({ store, socketPath, secretPath });
+      const v1Handler = new RelayMcpHandler(
+        {
+          store,
+          hostname,
+          port: deploy.port,
+          allowPublicBind: deploy.allowPublicBind,
+          allowedHosts,
+          canary: { release_sha: v1ReleaseSha, config_hash: v1ConfigHash },
+          youtubeApiKey: process.env.GBRAIN_RELAY_YOUTUBE_API_KEY,
+          tls,
+        },
+        hostname,
+      );
+      combined = startCombinedRelayServer({
+        hostname,
+        port: deploy.port,
+        tls,
+        v1: {
+          handle: (req, peer) => v1Handler.handle(req, peer),
+          setPort: (p) => {
+            v1Handler.port = p;
+          },
+          shutdown: () => v1Handler.shutdown(),
+          maxBodyBytes: RELAY_MAX_BODY_BYTES,
+          endpointPath: RELAY_ENDPOINT_PATH,
+        },
+        v2: v2Surface.handler,
+      });
+      const info = {
+        status: 'listening',
+        surface: 'both',
+        v1_endpoint: combined.v1Url,
+        v2_mcp_endpoint: combined.v2McpUrl,
+        v2_events_endpoint: combined.v2EventsUrlTemplate,
+        host: combined.hostname,
+        port: combined.port,
+        upstream_socket: ipcServer.socketPath,
+        v1_release_sha: v1ReleaseSha,
+        v1_config_hash: v1ConfigHash,
+        v2_release_sha: v2Surface.releaseSha,
+        v2_config_hash: v2Surface.configHash,
+        ...(v2Surface.operatorTokenPath ? { operator_token_file: v2Surface.operatorTokenPath } : {}),
+        ...(v2Surface.advisoryNotice ? { notice: v2Surface.advisoryNotice } : {}),
+      };
+      await emitOutput(
+        jsonMode,
+        info,
+        `gbrain relay listening on ${combined.v1Url} (v1) and ${combined.v2McpUrl} (v2)`,
+      );
+      await waitForShutdownSignal(async () => {
+        await combined?.stop();
+        await ipcServer?.stop();
+        await v2Surface?.close();
+        store.close();
+      });
+      return;
+    } catch (err) {
+      await combined?.stop();
+      await ipcServer?.stop();
+      await v2Surface?.close();
+      store.close();
+      throw err;
+    }
+  }
   const deploy = deploymentFromArgs(args);
   const allowedHosts = readFlagValues(args, '--allowed-host');
   const tlsCertPath = readFlagValue(args, '--tls-cert');
@@ -490,13 +629,7 @@ async function runSyncDecision(args: string[]): Promise<void> {
   let entry: GHomeResolvedEntry;
 
   if (filePath) {
-    let rawParsed: unknown;
-    try {
-      rawParsed = JSON.parse(readFileSync(filePath, 'utf8'));
-    } catch (err) {
-      throw new Error(`Invalid JSON in --file ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    entry = parseStrictPushDecisionEntry(rawParsed);
+    entry = parseStrictPushDecisionEntry(readJsonFileOrThrow(filePath));
   } else {
     const queueId = readFlagValue(args, '--queue-id');
     if (!queueId) {
@@ -511,6 +644,15 @@ async function runSyncDecision(args: string[]): Promise<void> {
     ) {
       throw new Error('--decision must be yes, no, or delegated');
     }
+    const rawV11Decision = readFlagValue(args, '--bobochang-decision');
+    const validV11 = ['approved_by_dad', 'declined_by_dad', 'approved_by_ai', 'declined_by_ai', 'awaiting_parent'];
+    if (rawV11Decision !== undefined && !validV11.includes(rawV11Decision)) {
+      throw new Error(`--bobochang-decision must be one of ${validV11.join(', ')}`);
+    }
+    const rawDecidedBy = readFlagValue(args, '--decided-by');
+    if (rawDecidedBy !== undefined && rawDecidedBy !== 'parent' && rawDecidedBy !== 'ai_policy') {
+      throw new Error('--decided-by must be parent or ai_policy');
+    }
     entry = {
       queue_id: queueId,
       op_id: readFlagValue(args, '--op-id') ?? null,
@@ -519,6 +661,11 @@ async function runSyncDecision(args: string[]): Promise<void> {
       resolved_at: readFlagValue(args, '--resolved-at') ?? new Date().toISOString(),
       undoable_until: readFlagValue(args, '--undoable-until') ?? null,
       parent_note: readFlagValue(args, '--parent-note') ?? null,
+      bobochang_decision: rawV11Decision as VideoPermissionDecision | undefined,
+      decided_by: rawDecidedBy as VideoPermissionDecidedBy | undefined,
+      reply_message: readFlagValue(args, '--reply-message') ?? null,
+      video_id: readFlagValue(args, '--video-id') ?? null,
+      pin_verified: hasFlag(args, '--pin-verified') ? true : undefined,
     };
   }
 
@@ -545,6 +692,98 @@ async function runSyncDecision(args: string[]): Promise<void> {
     await emitOutput(jsonMode, { queue_id: entry.queue_id, outcome }, `sync-decision ${entry.queue_id}: ${outcome}`);
   } finally {
     directStore?.close();
+  }
+}
+
+function readJsonFileOrThrow(filePath: string): unknown {
+  let rawText: string;
+  try {
+    rawText = readFileSync(filePath, 'utf8');
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : 'read_error';
+    throw new Error(`Unable to read --file ${filePath} (${code})`);
+  }
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    throw new Error(`Invalid JSON in --file ${filePath}`);
+  }
+}
+
+async function runHomeworkPush(args: string[]): Promise<void> {
+  const jsonMode = isJsonMode(args);
+  const direct = hasFlag(args, '--direct');
+  const filePath = readFlagValue(args, '--file');
+  if (!filePath) {
+    throw new Error('gbrain relay homework-push requires --file <json>');
+  }
+  const rawParsed = readJsonFileOrThrow(filePath);
+  const valid = validateIntentPayload('bobochang.homework.sync.v1', 'response', rawParsed);
+  if (!valid.ok) {
+    throw new Error(`Invalid homework snapshot: ${valid.message}`);
+  }
+  if (!relaySanitize(rawParsed, 'outbound').ok) {
+    throw new Error('Refusing secret- or path-bearing homework snapshot');
+  }
+  const snapshot = rawParsed as HomeworkSyncEnvelope;
+  const directStore = direct ? openStoreFromArgs(args) : null;
+  try {
+    const stored = directStore
+      ? directStore.putHomeworkSnapshot(snapshot)
+      : await createUpstreamIpcClient(defaultSocketPaths(args)).putHomeworkSnapshot(snapshot);
+    await emitOutput(
+      jsonMode,
+      {
+        ok: true,
+        child_id: stored.child_id,
+        synced_at_iso: stored.synced_at_iso,
+        assignment_count: stored.assignments.length,
+      },
+      `Pushed ${stored.assignments.length} sanitized homework assignments for ${stored.child_id} (synced ${stored.synced_at_iso})`,
+    );
+  } finally {
+    directStore?.close();
+  }
+}
+
+async function runDigestList(args: string[]): Promise<void> {
+  const jsonMode = isJsonMode(args);
+  const childId = readFlagValue(args, '--child');
+  if (!childId) {
+    throw new Error('gbrain relay digest-list requires --child <id>');
+  }
+  const sinceIso = readFlagValue(args, '--since');
+  if (sinceIso !== undefined && !isRfc3339DateTime(sinceIso)) {
+    throw new Error('--since must be an RFC-3339 date-time string');
+  }
+  const untilIso = readFlagValue(args, '--until');
+  if (untilIso !== undefined && !isRfc3339DateTime(untilIso)) {
+    throw new Error('--until must be an RFC-3339 date-time string');
+  }
+  const limit = parseOptionalInt(readFlagValue(args, '--limit'), '--limit') ?? 20;
+  if (limit < 1 || limit > 100) {
+    throw new Error('--limit must be an integer between 1 and 100');
+  }
+  const store = openStoreFromArgs(args);
+  try {
+    const digests = store.listActivityDigests({
+      child_id: childId,
+      since_iso: sinceIso,
+      until_iso: untilIso,
+      limit,
+    });
+    const human =
+      digests.length === 0
+        ? `No detailed activity digests found for ${childId}.`
+        : digests
+            .map(
+              (d) =>
+                `${d.digest_id}  ${d.window_start_iso}..${d.window_end_iso}  band=${d.child_age_band}  watch=${d.total_watch_minutes}m`,
+            )
+            .join('\n');
+    await emitOutput(jsonMode, { child_id: childId, digests }, human);
+  } finally {
+    store.close();
   }
 }
 
@@ -596,9 +835,94 @@ export async function runRelayCommand(args: string[]): Promise<void> {
     return;
   }
   const rest = args.slice(1);
+  if (sub === 'grant') {
+    await runRelayV2Grant(rest);
+    return;
+  }
+  if (sub === 'session') {
+    await runRelayV2Session(rest);
+    return;
+  }
+  if (sub === 'attach') {
+    await runRelayV2Attach(rest);
+    return;
+  }
+  if (sub === 'worker') {
+    await runRelayV2Worker(rest);
+    return;
+  }
+  if (sub === 'webhook') {
+    await runRelayV2Webhook(rest);
+    return;
+  }
+  if (sub === 'hook-bridge') {
+    await runRelayV2HookBridge(rest);
+    return;
+  }
   if (hasFlag(rest, '--help') || hasFlag(rest, '-h')) {
     await printRelayHelp();
     return;
+  }
+
+  // Reject Relay v2-only flags on v1 subcommands so flags like --out-token-file
+  // can never be silently ignored by v1 handlers (e.g., printing a live token).
+  const isV2Canary = sub === 'canary' && hasFlag(rest, '--v2');
+  const serveSurface = sub === 'serve' ? readFlagValue(rest, '--surface') : undefined;
+  const isV2Serve = sub === 'serve' && (hasFlag(rest, '--v2') || serveSurface === 'v2' || serveSurface === 'both');
+  if (!isV2Canary) {
+    const V2_ONLY_FLAGS = new Set([
+      '--v2',
+      '--out-token-file',
+      '--out-key-file',
+      '--principal',
+      '--auth',
+      '--pubkey',
+      '--require-route',
+      '--allowed-tailnet-node-id',
+      '--allowed-tailnet-tag',
+      '--bind-target',
+      '--bind-session',
+      '--isolation',
+      '--trust-tier',
+      '--scopes',
+      '--allowed-targets',
+      '--allowed-harnesses',
+      '--max-concurrent-sessions',
+      '--max-lanes',
+      '--taint',
+      '--grant-id',
+      '--stop-sessions',
+      '--behind-serve',
+      '--funnel',
+      '--label',
+      '--with-local-worker',
+      '--worker-uds',
+      '--worker-socket',
+      '--worker-secret-path',
+      '--experimental-acp-v2',
+      '--claude-bare',
+      '--enable-codex-app-server',
+      '--codex-schema-hash',
+      '--webhook-allow-cidr',
+      '--tailnet-whois-socket',
+      '--allow-sensitive-config-files',
+      '--out-secret-file',
+      '--allow-cidr',
+      '--push-remote',
+    ]);
+    const V2_SERVE_ALLOWED_FLAGS = new Set([
+      '--v2', '--surface', '--behind-serve', '--funnel', '--require-canary', '--v2-db-path', '--mock-driver', '--seed-operator-token', '--with-local-worker', '--worker-uds', '--worker-socket', '--worker-secret-path', '--experimental-acp-v2', '--claude-bare', '--enable-codex-app-server', '--codex-schema-hash', '--webhook-allow-cidr', '--tailnet-whois-socket',
+    ]);
+    for (const arg of rest) {
+      if (arg === '--') break;
+      const flagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg;
+      if (isV2Serve && V2_SERVE_ALLOWED_FLAGS.has(flagName)) continue;
+      if (V2_ONLY_FLAGS.has(flagName)) {
+        throw new Error(
+          `Flag ${flagName} is only supported on Relay v2 commands (gbrain relay serve --v2 / grant / session / attach / canary --v2), not 'gbrain relay ${sub}'`,
+        );
+      }
+    }
   }
 
   switch (sub) {
@@ -612,6 +936,10 @@ export async function runRelayCommand(args: string[]): Promise<void> {
       await runToken(rest);
       return;
     case 'canary':
+      if (hasFlag(rest, '--v2')) {
+        await runRelayV2Canary(rest);
+        return;
+      }
       await runCanary(rest);
       return;
     case 'catalog-refresh':
@@ -620,12 +948,18 @@ export async function runRelayCommand(args: string[]): Promise<void> {
     case 'sync-decision':
       await runSyncDecision(rest);
       return;
+    case 'homework-push':
+      await runHomeworkPush(rest);
+      return;
+    case 'digest-list':
+      await runDigestList(rest);
+      return;
     case 'status':
       await runStatus(rest);
       return;
     default:
       throw new Error(
-        `Unknown relay subcommand "${sub}". Run 'gbrain relay --help' for serve, listen, token, canary, catalog-refresh, sync-decision, status.`,
+        `Unknown relay subcommand "${sub}". Run 'gbrain relay --help' for serve, listen, token, grant, canary, catalog-refresh, sync-decision, homework-push, digest-list, status.`,
       );
   }
 }

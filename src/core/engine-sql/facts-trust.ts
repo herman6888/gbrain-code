@@ -74,6 +74,7 @@ export const FACT_POOL_COLUMNS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_
  * renders it (`poolPredicate`) for its arms that still run through executeRaw; the placeholders number the same way.
  */
 export function poolWhere(scope: FactPoolScope, filters: FactPoolFilters | undefined): SqlFragment {
+  if (Array.isArray(scope.sourceIds) && scope.sourceIds.length === 0) return sqlFragment`FALSE`;
   const sources = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
   const clauses: SqlFragment[] = [
     filters?.includeExpired
@@ -414,6 +415,36 @@ export async function listFactsFromQuotedPages(raw: EngineRawRead,
   return rows.map(r => Number(r.id));
 }
 
+/** One page a fact was taken from (`listFactQuotedPageMatches`): the page, and whether it changed after the fact was saved. */
+export interface FactQuotedPageMatch { id: number; page_id: number; source_id: string; slug: string; type: string; changed: boolean }
+
+/**
+ * Every page of a type in `pageTypes` that a fact of `ids` was taken from, by the same three routes as
+ * `listFactsFromQuotedPages` (the page that holds the fact, a recorded derivation input, the page a backstop fact's
+ * `source_session` names; any page row counts, a soft-deleted one too). One row per fact and page, by fact id then page
+ * id. `changed`: the page was updated after the fact was saved, or one of its saved versions was taken after it (a missing
+ * timestamp counts as changed). search/transcript-quote.ts does not quote a fact whose every such page is an unchanged,
+ * verified operator-authored meeting.
+ */
+export async function listFactQuotedPageMatches(raw: EngineRawRead,
+  opts: { ids: readonly number[]; pageTypes: readonly string[]; backstop: readonly [readonly [string, string], readonly [string, string]] }): Promise<FactQuotedPageMatch[]> {
+  if (!opts.ids.length) return [];
+  const [[syncSource, syncPrefix], [putSource, putPrefix]] = opts.backstop;
+  const rows = await raw<{ id: number | string; page_id: number | string; source_id: string; slug: string; type: string; changed: boolean }>(
+    `SELECT DISTINCT f.id, m.page_id, m.source_id, m.slug, m.type, m.changed FROM facts f CROSS JOIN LATERAL (
+       SELECT p.id AS page_id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.type = ANY($2::text[])
+       UNION ALL
+       SELECT p.id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM derivation_inputs d JOIN pages p ON p.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+         WHERE d.derived_table = 'facts' AND d.derived_id = f.id::text AND d.input_table = 'pages' AND p.type = ANY($2::text[])
+       UNION ALL
+       SELECT p.id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM pages p WHERE p.source_id = f.source_id AND p.type = ANY($2::text[]) AND p.slug = (CASE
+         WHEN f.source = $3::text AND left(f.source_session, length($4::text)) = $4::text THEN substr(f.source_session, length($4::text) + 1)
+         WHEN f.source = $5::text AND left(f.source_session, length($6::text)) = $6::text THEN substr(f.source_session, length($6::text) + 1) END)
+     ) m WHERE f.id = ANY($1::bigint[]) ORDER BY f.id, m.page_id`,
+    [[...new Set(opts.ids.map(Number))], [...opts.pageTypes], syncSource, syncPrefix, putSource, putPrefix]);
+  return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), source_id: r.source_id, slug: r.slug, type: r.type, changed: r.changed === true }));
+}
+
 /** Of `ids`, the facts whose stored tier ranks at or above `floor`; an id with no row is not among them. */
 export async function listOwnerTierFacts(raw: EngineRawRead, opts: { ids: readonly number[]; floor: TrustTier }): Promise<number[]> {
   if (!opts.ids.length) return [];
@@ -741,6 +772,60 @@ export async function readMemberPageWithdrawal(raw: EngineRawRead, q: MemberPage
   const { text } = renderFragment(sqlFragment`${trustedSql(MEMBER_WITHDRAWAL_HEAD)}${trustedSql(withdrawalReachedFactSql('w', 'f'))}${trustedSql(MEMBER_READABLE_HEAD)}${trustedSql(q.owner ? MEMBER_READABLE_OWNER : MEMBER_READABLE_WORLD)}${trustedSql(MEMBER_READABLE_PAGE)}${trustedSql(memberReadsSql('pp', q))}${trustedSql(MEMBER_READABLE_ENTITY)}${trustedSql(memberReadsSql('ep', q))}${trustedSql(MEMBER_WITHDRAWAL_TAIL)}`);
   const [row] = await raw<WithdrawalRow>(text, [q.sourceId, q.visibility, q.fact, q.entitySlug, q.page]);
   return row ?? null;
+}
+
+export interface ClaimWithdrawalQuery {
+  sourceId: string; visibility: string; fact: string; entitySlug: string | null | undefined;
+  /** The owned memory page the save lands on (`ownedPageWithdrawalSubject`), or null: its withdrawals apply and the caller sees its rows. */
+  ownPage: string | null;
+  /** A remote caller: only withdrawals whose withdrawn rows pass the remote provenance floor, or that no row backs, count. */
+  excludePrivate?: boolean;
+}
+/** `hidden`: under `excludePrivate`, every withdrawn row backing the claim is one the caller cannot see (no `row` then). */
+export interface ClaimWithdrawal { hidden: boolean; row: WithdrawalRow | null }
+
+const CLAIM_SEEN_OWN_BACKING = ' OR COALESCE(f.source_markdown_slug = $5::text, false))';
+const CLAIM_SEEN_OWN_LEDGER = ' OR COALESCE(f.source_markdown_slug = $6::text, false))';
+const CLAIM_BACKING_HEAD = `SELECT
+        COALESCE(bool_or(`;
+const CLAIM_BACKING_HIDDEN = `), false) AS visible,
+        COALESCE(bool_or(NOT `;
+const CLAIM_BACKING_FROM = `), false) AS hidden
+      FROM facts f JOIN fact_withdrawals w ON w.source_id=f.source_id AND w.visibility=f.visibility
+        AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact),gbrain_fact_fingerprint_v1(f.fact))
+        AND `;
+const CLAIM_BACKING_WHERE = `
+      WHERE f.source_id=$1 AND f.visibility=$2 AND f.expired_at IS NOT NULL
+        AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3) AND (w.subject='*' OR w.subject=$4::text OR w.subject=$5::text)`;
+const CLAIM_LEDGER_HEAD = `SELECT w.subject,w.visibility,w.withdrawn_at::text AS withdrawn_at
+    FROM fact_withdrawals w LEFT JOIN facts f ON f.source_id=w.source_id AND f.visibility=w.visibility AND f.expired_at IS NOT NULL
+      AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact),gbrain_fact_fingerprint_v1(f.fact)) AND `;
+const CLAIM_LEDGER_HAVING = `
+    WHERE w.source_id=$1 AND w.visibility=$2 AND w.fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
+      AND (w.subject='*' OR w.subject=$4::text OR w.subject=$6::text)
+    GROUP BY w.subject,w.visibility,w.withdrawn_at
+    HAVING $5::boolean=false OR COALESCE(bool_or(`;
+const CLAIM_LEDGER_TAIL = `), false) OR NOT COALESCE(bool_or(f.id IS NOT NULL), false)
+    ORDER BY (w.subject<>'*') DESC, w.withdrawn_at DESC LIMIT 1`;
+
+/**
+ * The withdrawal a save of a forgotten claim meets (facts/single-prepare.ts factWithdrawnRefusal): the most specific
+ * subject first, then the newest withdrawal, among the withdrawals whose withdrawn rows the caller sees, or that no row
+ * backs. GST-359 D: a member saving to its own memory page sees that page's withdrawn rows.
+ */
+export async function readClaimWithdrawal(raw: EngineRawRead, q: ClaimWithdrawalQuery): Promise<ClaimWithdrawal> {
+  const floor = trustedSql(remoteProvenanceFloorSql('f'));
+  const reached = trustedSql(withdrawalReachedFactSql('w', 'f'));
+  if (q.excludePrivate) {
+    const seen = sqlFragment`(${floor}${trustedSql(CLAIM_SEEN_OWN_BACKING)}`;
+    const { text } = renderFragment(sqlFragment`${trustedSql(CLAIM_BACKING_HEAD)}${seen}${trustedSql(CLAIM_BACKING_HIDDEN)}${seen}${trustedSql(CLAIM_BACKING_FROM)}${reached}${trustedSql(CLAIM_BACKING_WHERE)}`);
+    const [backing] = await raw<{ visible: boolean; hidden: boolean }>(text, [q.sourceId, q.visibility, q.fact, q.entitySlug, q.ownPage]);
+    if (backing?.hidden && !backing.visible) return { hidden: true, row: null };
+  }
+  const seen = sqlFragment`(${floor}${trustedSql(CLAIM_SEEN_OWN_LEDGER)}`;
+  const { text } = renderFragment(sqlFragment`${trustedSql(CLAIM_LEDGER_HEAD)}${reached}${trustedSql(CLAIM_LEDGER_HAVING)}${seen}${trustedSql(CLAIM_LEDGER_TAIL)}`);
+  const [row] = await raw<WithdrawalRow>(text, [q.sourceId, q.visibility, q.fact, q.entitySlug, q.excludePrivate === true, q.ownPage]);
+  return { hidden: false, row: row ?? null };
 }
 
 /** The visibility of one fact of the source, or null. */

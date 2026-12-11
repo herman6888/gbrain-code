@@ -9,13 +9,13 @@ use crate::Store;
 use crate::aliases::all_alias_rows;
 use crate::aliases::page_alias_rows;
 use crate::chunks::{keyed_chunks, segmented};
-use crate::cli_reads::entities::arrow_text;
 use crate::cli_reads::pg_text::{btrim, pg_lower};
 use crate::cli_reads::pg_text::{fm_text, jsonb_value, timestamptz_text};
 use crate::env::iso;
 use crate::error::Result;
 use crate::facts::PrivacyPolicy;
 use crate::facts::privacy::{page_access_allowed, page_folder_rules_allowed, stamped_rules};
+use crate::jsonb::arrow_text;
 use crate::keyword::{
     plainto_tsquery_simple, sql_like, to_tsvector_simple, trgm_word_similarity, ts_matches,
 };
@@ -1352,7 +1352,7 @@ impl Store {
     }
 
     /// `probeTargetRows(slug, policy, chunkManifest)`: every live copy of `slug` the read policy
-    /// admits, by source id, with its live-body chunk count (`chunkGenerationFilter`; with
+    /// admits, by source id in byte order (unlike SQL's database collation), with its live-body chunk count (`chunkGenerationFilter`; with
     /// `chunk_manifest` off only the inline chunks of a page that is not segmented), how many of those
     /// have a vector, whether its text projection is current, and its chunker version.
     pub fn probe_target_rows(

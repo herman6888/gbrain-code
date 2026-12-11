@@ -61,6 +61,7 @@ mod links;
 mod notifier;
 mod op_checkpoint;
 mod page_purges;
+mod part7_repair33;
 
 mod git_durability;
 mod git_effects;
@@ -214,3 +215,5 @@ mod list_reads;
 mod eval_harness_reads;
 // The legacy_slug_spellings doctor check's page scan (rust/docs/store/slug-spelling-repair.md).
 mod slug_spelling_repair;
+
+mod people_promotions;

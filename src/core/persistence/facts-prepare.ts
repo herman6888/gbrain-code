@@ -5,6 +5,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
+import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
 import { factsFenceEditor, factsFenceSection, parseFactsFenceFor, formatFenceDate, isHoldingSlug } from '../facts-fence.ts';
 import { getWorktreeBinding } from './ownership.ts';
@@ -24,6 +25,7 @@ import { getWriteRequestById } from './journal.ts';
 import { preparePageMutation } from './page-prepare.ts';
 import { PageRevisionConflictError } from '../page-state/types.ts';
 import { FACTS_BATCH_INCOMPLETE_MESSAGE, FACTS_DEDUP_CHANGED_MESSAGE, FACTS_ENTITY_CHANGED_IN_PREPARATION_MESSAGE, FACTS_ENTITY_CHANGED_MESSAGE } from './verb-errors.ts';
+import type { ClaimPhaseClock } from './claim-phase.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import type { ManagedFactIntent, FrozenExtractedFact } from './facts-maintenance.ts';
@@ -98,7 +100,7 @@ async function predecessorPartRevision(engine: BrainEngine, row: WriteRequest, p
   return earlier ? earlier.revision : undefined;
 }
 
-export async function prepareManagedFactsMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig): Promise<PreparedMutation> {
+export async function prepareManagedFactsMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
   const p = row.intent as ManagedFactIntent | null;
   if (!p || !['managed_facts_entity', 'managed_facts_complete'].includes(p.kind) || row.operation !== 'extract_facts'
     || row.authority.slugPrefixes !== null || row.authority.restrictedNamespace || row.authority.delegated) {
@@ -202,8 +204,8 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const section = factsFenceSection(fenced);
   // #6898 follow-up: the fence is parsed once and rendered once for the whole group, not once per fact.
   const fence = factsFenceEditor({ ...fenced, slug: row.slug }, section);
-  const [maximum] = await engine.executeRaw<{ n: number }>('SELECT COALESCE(MAX(row_num),0)::int AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [row.source_id, row.slug]);
-  let nextRow = Math.max(maximum?.n ?? 0, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, { slug: row.slug }).facts.map(fact => fact.rowNum))) + 1;
+  const maximum = await engine.maxFenceRowNum(row.source_id, row.slug);
+  let nextRow = Math.max(maximum, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, { slug: row.slug }).facts.map(fact => fact.rowNum))) + 1;
   const entries: Array<{ fact: typeof facts[number]; duplicateId: number | null; rowNum?: number; duplicateOf?: number; supersedes?: FactCandidate; gate?: GatedRowDecision }> = [];
   const seen = new Map<string, number[]>();
   // #5575 B3: a new row passes the write gate at the extraction's declared tier (ENG-18) before it reaches the fence;
@@ -257,6 +259,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     entries.push({ fact: filed, duplicateId: null, rowNum, supersedes, gate });
   }
   const next = fence.page();
+  const clearHold = snapshot !== null && readFenceBlocks(next, 'facts').state === 'parsed';
   const canonicalFacts = extractFactsFromFenceText(parseFactsFenceFor(next[section], { slug: row.slug }).facts, row.slug, row.source_id, { pageEffectiveDate: pageDate ?? undefined });
   for (const entry of entries) {
     if (entry.rowNum === undefined) continue;
@@ -275,7 +278,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       `Entity page ${row.slug} changed while its ## Facts table was being prepared, so none of these facts were published.`);
     page = await withPendingFenceRows({ sourceId: row.source_id, slug: row.slug, rowNums, tier: fenceAppendPendingTier(taint?.trust.tier) },
       () => preparePageMutation(engine, { ...row, intent: { ...p, expected_revision: snapshot?.revision,
-        content: serializePageToMarkdown({ ...page0, ...next }, snapshot?.tags ?? []) } }, config)).catch(error => {
+        content: serializePageToMarkdown({ ...page0, ...next }, snapshot?.tags ?? []) } }, config, undefined, signal, { clock })).catch(error => {
       // #7602: the page preparation refuses a move before the check below sees it.
       throw error instanceof PageRevisionConflictError && error.code === 'revision_conflict' ? moved() : error;
     });
@@ -308,7 +311,10 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       }
       await page?.validate?.(tx);
     }, apply: async tx => {
-      if (page) await withPageTierKept(tx, { sourceId: row.source_id, slug: row.slug }, () => page!.apply(tx));
+      if (page) {
+        await withPageTierKept(tx, { sourceId: row.source_id, slug: row.slug }, () => page!.apply(tx));
+        if (clearHold && !page.noop) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: row.source_id, ownerKey: fenceOwnerKey(row.slug) });
+      }
       const ids: number[] = [];
       let inserted = 0;
       let superseded = 0;

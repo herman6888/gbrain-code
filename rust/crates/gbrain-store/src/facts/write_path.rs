@@ -16,7 +16,8 @@
 //! - `countSegmentedVersionsOfPage(sourceId, slug)`: the page's versions with `body_storage = 'segmented'`.
 //!
 //! `readPendingWriteReceipt` and `lockSourceShared` are served in TypeScript (store-members/facts-write-path.ts) from
-//! the request store and the writer gate. `readFactsFtsIndexState` and `swapFactsFtsIndex` read and rebuild a Postgres
+//! the request store and the writer gate; `lockAgentWritebackSetting` validates its key and leans on the store's
+//! single-writer write transaction. `readFactsFtsIndexState` and `swapFactsFtsIndex` read and rebuild a Postgres
 //! index catalog the store does not have; they stay refused. Texts compare by bytes, as the parity brains' `C`
 //! collation orders them.
 
@@ -36,7 +37,7 @@ use crate::error::{Result, StoreError};
 use crate::links::no_nul;
 use crate::pages::{read_page, versions_of};
 use crate::sources::read_source;
-use crate::trust::fingerprint::fact_fingerprint;
+use crate::trust::fingerprint::WithdrawalMatcher;
 
 /// `OVERSIZED_SCAN_CAP` (src/core/facts/embedding-identity.ts).
 const OVERSIZED_SCAN_CAP: usize = 10_000;
@@ -224,9 +225,10 @@ impl Store {
                 "{OP}: LIMIT must not be negative"
             )));
         }
-        let print = fact_fingerprint(&a.fact);
         let now = self.env.now_micros();
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
+        let print = matcher.current(&a.fact);
         let mut rows: Vec<_> = source_rows(&*read, &a.source_id)?
             .into_iter()
             .filter(|r| {
@@ -242,7 +244,7 @@ impl Store {
                     })
                     && !r.on_owned_memory_page()
             })
-            .filter(|r| fact_fingerprint(&r.fact) == print)
+            .filter(|r| matcher.current(&r.fact) == print)
             .collect();
         rows.sort_by_key(|x| std::cmp::Reverse((x.created_at_us, x.id)));
         rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
@@ -260,7 +262,8 @@ impl Store {
         for text in texts {
             no_nul("computeFactFingerprints", &[("texts", text.as_str())])?;
         }
-        Ok(texts.iter().map(|t| fact_fingerprint(t)).collect())
+        let matcher = WithdrawalMatcher::load(&*self.read()?)?;
+        Ok(texts.iter().map(|t| matcher.current(t)).collect())
     }
 
     /// `listOversizedStaleFacts({ sourceId?, model, dims, maxTokens })`: `{ id, source_id, slug, fact }` (`id` as
@@ -417,5 +420,20 @@ impl Store {
             .iter()
             .filter(|v| v.body_storage.as_deref() == Some("segmented"))
             .count() as u64)
+    }
+
+    /// `lockAgentWritebackSetting(key)`: the advisory lock that serializes changes to one memory setting for the
+    /// rest of the caller's transaction (`pg_advisory_xact_lock(hashtext($1))` on the SQL engines). The store
+    /// serializes writes through its single write transaction (one writer at a time, `rust/README.md`), so the
+    /// advisory lock holds nothing more — the same guarantee the TypeScript `lockSourceShared` note documents
+    /// (src/core/rust-engine/store-members/facts-write-path.ts). The member validates the key and resolves.
+    pub fn lock_agent_writeback_setting(&self, key: &str) -> Result<()> {
+        no_nul("lockAgentWritebackSetting", &[("key", key)])?;
+        if key.trim().is_empty() {
+            return Err(StoreError::invalid(
+                "lockAgentWritebackSetting: the setting key is a non-empty string",
+            ));
+        }
+        Ok(())
     }
 }

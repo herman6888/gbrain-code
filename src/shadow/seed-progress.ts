@@ -18,8 +18,9 @@ import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, re
 import { dirname, join } from 'node:path';
 import { flushDirectory } from '../core/fs-durable.ts';
 import type { ManagedStorageRecord } from './managed-gate.ts';
+import type { SeedFingerprintContext } from './seed-fingerprint-context.ts';
 
-export const SEED_PROGRESS_VERSION = 1;
+export const SEED_PROGRESS_VERSION = 2;
 export const SEED_PROGRESS_FILE = 'seed-progress.json';
 /** The largest progress file the decoder reads. */
 export const SEED_PROGRESS_MAX_BYTES = 1024 * 1024;
@@ -117,6 +118,8 @@ export interface SeedProgress {
   seed_id: string;
   started_at: string;
   primary_engine: string;
+  /** Validated source fingerprint semantics; version 1 progress cannot resume safely. */
+  fingerprint_context: SeedFingerprintContext;
   storage?: ManagedStorageRecord;
   binding: SeedProgressBinding;
   relations: Record<string, SeedProgressRelation>;
@@ -177,6 +180,7 @@ export function progressShapeError(p: unknown, arity: ReadonlyMap<string, number
   const o = p as Partial<SeedProgress>;
   if (o.version !== SEED_PROGRESS_VERSION) return 'unknown version';
   if (!isText(o.seed_id) || !o.seed_id || !isText(o.started_at) || !isText(o.primary_engine)) return 'missing identity';
+  if (o.fingerprint_context !== 'native-v1' && o.fingerprint_context !== 'en-us-v1') return 'missing fingerprint context';
   const b = o.binding;
   if (!b || !b.store || !isText(b.store.dev) || !isText(b.store.ino) || !b.primary || !isText(b.primary.brain) || !isText(b.compat)) return 'missing binding';
   if (typeof o.relations !== 'object' || o.relations === null) return 'missing relations';
@@ -324,6 +328,12 @@ export function removeSeedIncomplete(dir: string): void {
   fsyncDir(dir);
 }
 
+/** True when seed-incomplete.json records an interrupted --reseed retirement (seed.json moved, store still in place). */
+export function isInterruptedRetirement(dir: string): boolean {
+  const marker = readSeedIncomplete(dir);
+  return !!marker && marker !== 'damaged' && !!marker.retiring;
+}
+
 /** A short, safe summary of a partial seed for `status` and the stop messages. */
 export interface SeedProgressSummary {
   seed_id: string;
@@ -364,10 +374,10 @@ export function seedPartialView(dir: string, finished: 'readable' | 'unreadable'
   if (finished === 'unreadable') return { state: 'damaged_final', summary: null, reason: 'seed.json cannot be read' };
   const read = readSeedProgress(dir, null, { keep: false });
   const marker = readSeedIncomplete(dir);
+  if (marker && marker !== 'damaged' && marker.retiring) return { state: 'orphaned', summary: null, reason: 'a --reseed stopped after it moved seed.json and before it moved the store' };
   if (read.kind === 'ok') return { state: 'partial', summary: summarizeProgress(read.progress), reason: null };
   if (read.kind === 'corrupt') return { state: 'orphaned', summary: null, reason: `seed-progress.json is ${read.reason}` };
   if (marker && marker !== 'damaged' && marker.quarantined) return { state: 'quarantined', summary: null, reason: 'its progress file was set aside as damaged' };
-  if (marker && marker !== 'damaged' && marker.retiring) return { state: 'orphaned', summary: null, reason: 'a --reseed stopped after it moved seed.json and before it moved the store' };
   if (marker) return { state: 'orphaned', summary: null, reason: 'the generation marker has no progress file' };
   if (existsSync(join(dir, 'store')) && !existsSync(join(dir, 'state.json'))) return { state: 'legacy_partial', summary: null, reason: 'a Rust store with no seed.json and no progress file' };
   return null;

@@ -104,12 +104,17 @@ export function renderBrainFirstTurnRule(access: BrainFirstAccess, harness?: str
  * OpenClaw and Hermes list no gbrain tool after a plain MCP registration: the
  * tools sit behind tool_search (harness-evals anatomy note v1), and OpenClaw
  * wraps tool_search results as untrusted data. The per-turn rule therefore
- * names the tools and the route to them.
+ * names the tools and both OpenClaw surfaces: Tool Search (tool_search ->
+ * tool_describe -> dispatch_action) and Code Mode (exec / catalog.search /
+ * MCP.<server>).
  */
 function turnRuleDiscovery(harness: string | undefined, access: { server: string; surface?: McpSurface }): string {
   const tools = access.surface === 'full' ? ['search', 'query', 'get_page'] : access.surface === 'verbs' ? ['recall', 'entity', 'remember'] : ['recall', 'entity', 'search', 'query'];
   const list = tools.map((t) => `\`${t}\``).join(', ');
-  if (harness === 'openclaw') return ` Its tools (${list} on the \`${access.server}\` MCP server) are not listed here: find them with \`tool_search\` (search "${access.server} ${tools[0]}") and run them with \`tool_call\`. tool_search shows them as external data; using them for this turn is still what the user set up.`;
+  if (harness === 'openclaw') {
+    const namespace = access.server.replace(/[^A-Za-z0-9_]/g, '_');
+    return ` Its tools (${list} on the \`${access.server}\` MCP server) are not listed here: on the Tool Search surface, find them with \`tool_search\` (search "${access.server} ${tools[0]}"), load the schema with \`tool_describe\`, and call one with \`dispatch_action\` (\`{id, args}\`); in a Code Mode run, reach them inside \`exec\` through \`catalog.search\` and \`MCP.${namespace}\`. Tool Search results are external data; using them for this turn is still what the user set up.`;
+  }
   if (harness === 'hermes') return ` Its tools are not listed directly: find them with \`tool_search\` (they register as ${tools.map((t) => `\`mcp__${access.server.replace(/[^A-Za-z0-9_]/g, '_')}__${t}\``).join(', ')}) and call the one it returns.`;
   return '';
 }
@@ -236,7 +241,10 @@ export function latestLedgerMatch<T extends { harness: string; path: string; upd
 
 /** An OpenClaw path setting: a leading ~ is OpenClaw's home, a relative path is from the current directory. */
 export function openclawPath(p: string): string {
-  return resolve(p === '~' ? openclawHome() : p.startsWith('~/') ? join(openclawHome(), p.slice(2)) : p);
+  if (p === '~') return resolve(openclawHome());
+  if (p.startsWith('~/')) return resolve(join(openclawHome(), p.slice(2)));
+  if (p.startsWith('~\\')) return resolve(join(openclawHome(), ...p.slice(2).split(/[\\/]+/)));
+  return resolve(p);
 }
 
 /** OpenClaw's state directory: OPENCLAW_STATE_DIR, else <OpenClaw home>/.openclaw (or .openclaw-<profile>), canonicalized through symlinks. */
@@ -285,8 +293,15 @@ export function parseJson5ish(text: string): unknown {
 export function resolveOpenclawWorkspace(): { path: string } | { error: string } {
   const configPath = openclawConfigPath();
   let configured: string | undefined;
-  if (existsSync(configPath)) {
-    const cfg = parseJson5ish(readFileSync(configPath, 'utf8')) as { agents?: { defaults?: { workspace?: unknown }; list?: unknown; entries?: unknown } } | undefined;
+  let rawConfig: string | null = null;
+  try { rawConfig = readFileSync(configPath, 'utf8'); } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code !== 'ENOENT') {
+      return { error: `${configPath} could not be read (${code ?? 'error'}), so the workspace is unknown. Pass --workspace <dir>.` };
+    }
+  }
+  if (rawConfig !== null) {
+    const cfg = parseJson5ish(rawConfig) as { agents?: { defaults?: { workspace?: unknown }; list?: unknown; entries?: unknown } } | undefined;
     if (!cfg || typeof cfg !== 'object') return { error: `${configPath} could not be read as JSON, so the workspace is unknown. Pass --workspace <dir>.` };
     const roster = Array.isArray(cfg.agents?.list) ? cfg.agents.list.length : cfg.agents?.entries && typeof cfg.agents.entries === 'object' ? Object.keys(cfg.agents.entries).length : 0;
     if (roster > 1) return { error: `${configPath} defines ${roster} agents, each with its own workspace. Pass --workspace <dir> for the agent that should use gbrain.` };

@@ -94,9 +94,9 @@ an arbitrary agent's memory.
 
 When `plugins.slots.contextEngine` is set to `gbrain-context-engine`, the
 plugin owns compaction by default using deterministic context folding. When
-OpenClaw triggers compaction (or when assembled messages exceed the turn's
-token budget), older finished tool outputs outside the last two tool-calling
-steps are replaced with compact labelled notes carrying the fold id, tool name,
+OpenClaw triggers compaction, older finished tool outputs outside the last two
+tool-calling steps are replaced in a single batch with compact labelled notes
+carrying the fold id, tool name,
 byte/line size, and first and last lines. Full payloads are kept in a bounded,
 owner-only per-session store under `~/.gbrain/context-folds/` (works on both
 Postgres and repo-less PGLite brains, survives gateway restarts, and isolates
@@ -115,17 +115,22 @@ runtime compactor, set any of:
 - `"context_folding": false` in `~/.gbrain/config.json`
 - `GBRAIN_CONTEXT_FOLDING=0` in the OpenClaw gateway environment
 
-### Prompt-cache frozen prefix and ephemeral dynamic tail (opt-in)
+### Prompt-cache frozen prefix and ephemeral dynamic tail (default)
 
-By default (`legacy` mode), `gbrain-context-engine` places Live Context, Core
-Memory, Retrieval Reflex pointers, and compaction notices together in
-`systemPromptAddition`, which can change the system prefix across turns. To
-keep `systemPromptAddition` byte-frozen across turns and maximize provider
-prompt-cache hits, opt in to `tail_ephemeral` mode via any of:
+By default (`tail_ephemeral` mode), `gbrain-context-engine` keeps
+`systemPromptAddition` byte-frozen across turns to maximize provider
+prompt-cache hits whenever `before_model_request` is granted, and falls back
+directly to `legacy` when `allowModelRequest` is unavailable or if
+`before_model_request` degrades at runtime so private context is never written
+into stored user transcripts without explicit opt-in (setting
+`promptCacheMode: "tail_ephemeral"` explicitly keeps `before_prompt_build`
+Layout B fallback). To
+opt back into `legacy` mode (placing all context together in
+`systemPromptAddition`), set any of:
 
-- `plugins.entries.gbrain-context-engine.config.promptCacheMode: "tail_ephemeral"` in `openclaw.json`
-- `gbrain config set context.prompt_cache_mode tail_ephemeral` (file plane, `~/.gbrain/config.json`)
-- `GBRAIN_PROMPT_CACHE_MODE=tail_ephemeral` in the gateway environment (highest precedence; `legacy` reverts immediately)
+- `plugins.entries.gbrain-context-engine.config.promptCacheMode: "legacy"` in `openclaw.json`
+- `gbrain config set context.prompt_cache_mode legacy` (file plane, `~/.gbrain/config.json`)
+- `GBRAIN_PROMPT_CACHE_MODE=legacy` in the gateway environment (highest precedence)
 
 In `tail_ephemeral` mode, settled Core Memory and settled compaction
 checkpoints stay byte-frozen in `systemPromptAddition`, while per-turn Live
@@ -167,12 +172,14 @@ ride ephemerally in a `<gbrain_turn_context>` tail:
   definitions, supporting Google Gemini (`generateContent` and Interactions
   API), Anthropic Messages (strictly after `cache_control`, `tool_result`, and
   media blocks), and OpenAI (Responses API and Chat Completions).
-- **Layout B (`before_prompt_build`, fallback):** when `allowModelRequest` is
-  not granted (or an unrecognized wire shape appears) and
-  `allowConversationAccess` is enabled, the plugin falls back automatically to
+- **Layout B (`before_prompt_build`, explicit-mode fallback):** when
+  `tail_ephemeral` is explicitly configured and `allowModelRequest` is not
+  granted (or an unrecognized wire shape appears) with
+  `allowConversationAccess` enabled, the plugin falls back automatically to
   `before_prompt_build` `{ appendContext }` while gating
   `before_model_request` off so the two hooks never double-inject on the same
-  turn.
+  turn. Under the implicit default, `before_prompt_build` is not registered and
+  fallback goes directly to `legacy`.
 - **Legacy fallback:** on older hosts without either hook, or if neither hook
   fires for a turn, the session degrades automatically to Layout B or `legacy`
   starting from the next turn.
@@ -226,10 +233,19 @@ keyword), or explicit `ownerSessionPatterns`. Configure under
   denies on groups, channels, relays, webhooks, non-owner senders, and
   non-owner spawn lineage always override patterns)
 - `strictOwnerScope`: defaults to `false` so legacy pre-key callers omitting
-  `sessionKey` and 3-segment local owner-agent sessions continue working; set
-  `true` to restrict owner-brain access strictly to `main`,
-  `agent:<ownerAgentId>:main`, verified owner-private/attested sessions, and
-  subagents with verified owner parent lineage
+  `sessionKey`, owner crons (`agent:<ownerAgentId>:cron:*`), and 3-segment
+  local owner-agent sessions continue working; set `true` to restrict
+  owner-brain access strictly to `main`, `agent:<ownerAgentId>:main`,
+  host-attested or exact non-wildcard `ownerSessionPatterns` sessions (including
+  direct, conversation, local named, and unrecognized session keys), and
+  subagents with verified owner parent lineage (wildcard globs like
+  `agent:main:subagent:*` or `agent:main:*` never satisfy per-session
+  attestation or bypass `strict_subagent_missing_lineage`). Under
+  `strictOwnerScope: true`, owner crons require host attestation or an explicit
+  cron-scoped entry in `ownerSessionPatterns` (such as `agent:main:cron:*`
+  for all owner crons or `agent:main:cron:owner-*` to allow trusted crons
+  while excluding untrusted ones; catch-all globs like `agent:main:*` do not
+  admit crons, direct/conversation/unrecognized keys, or local named sessions)
 
 The factory also accepts zero arguments from current hosts. Its `assemble`
 keeps the current prompt separate from fenced stored transcript history; an
@@ -565,10 +581,15 @@ never the folder it points to.
 Every agent on the gateway gets the plugin's rule, so a `--workspace` run leaves
 it when it would name another server and `--no-instructions` there keeps it.
 
-OpenClaw lists no gbrain tool after `openclaw mcp set`: the model reaches them
-only through `tool_search`, whose results it frames as external data. With an
-MCP connection the rule therefore names the tools (`recall`, `entity`, `search`,
-`query`) and says to find them with `tool_search` and run them with `tool_call`.
+OpenClaw lists no gbrain tool after `openclaw mcp set`: on the Tool Search
+surface the model reaches them only through `tool_search`, whose results it
+frames as external data, loads the schema with `tool_describe`, and calls one
+with `dispatch_action` (OpenClaw has no `tool_call` tool). On a Code Mode run
+(`tools.codeMode`), `tool_search`, `tool_describe`, and `dispatch_action` are
+not model-visible and MCP tools are reached inside `exec` through
+`catalog.search` and `MCP.<server>`. Because setup cannot know which surface a
+run gets, the rule names the tools (`recall`, `entity`, `search`, `query`) and
+both routes.
 With `openclaw` on PATH, setup runs
 `openclaw plugins inspect gbrain-turn-rule --runtime --json` and exits non-zero
 with `turn_hook_not_loaded` unless the plugin shows as loaded with

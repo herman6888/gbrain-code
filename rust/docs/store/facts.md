@@ -34,8 +34,10 @@ Rows go out with dates as microsecond ISO text, `embedding` as a number list (or
 stored `trust_tier` and `write_origin`. Every write of a fact row (insert, update, supersede, rename,
 purge) stamps them through `trust::stamp` from the store's write trust context
 ([trust.md](trust.md#the-tier-stamp-truststamp), [write_trust.md](write_trust.md)), as PGLite's
-`gbrain_stamp_trust_tier` trigger does; a record written before the field existed reads `unknown`. `fact_fingerprint` follows `gbrain_fact_fingerprint` (lowercase, fold the
-fingerprint punctuation, collapse the `is_pg_space` whitespace list, sha256 hex).
+`gbrain_stamp_trust_tier` trigger does; a record written before the field existed reads `unknown`.
+On an unseeded native store, `fact_fingerprint` follows `gbrain_fact_fingerprint` (lowercase, fold the
+fingerprint punctuation, collapse the `is_pg_space` whitespace list, sha256 hex). A seeded store instead
+uses its persisted, validated fingerprint context; see [trust.md](trust.md#fact-withdrawals-trustwithdrawals).
 
 ## Private-provenance policy (`facts/privacy.rs`)
 
@@ -196,9 +198,10 @@ counter is `M next_facts_id`.
 | `F 0x0F source visibility subject fact_hash` | `PurgeRecord` (JSON: `request_id`, `actor`, `reason`, `purged_at_us`) | One `fact_purges` row (primary key `(source_id, visibility, subject, fact_hash)`); `facts/purge_ledger.rs`. |
 | `F 0x10 source subject claim_hash` | `TakePurgeRecord` (JSON: `request_id`, `purged_at_us`) | One `take_purges` row (primary key `(source_id, subject, claim_hash)`); `facts/take_purges.rs`. Stays at `0x10`. |
 | `F 0x11 source kind value` | `SuppressionRecord` (JSON: `id`, `created_at_us`) | One `loop_suppressions` row (unique `(source_id, kind, value)`); `facts/loops/mutes.rs`. Its counter is `M next_loop_suppressions_id`. Store formats 6 and older kept these rows at `F 0x10`, the take purge ledger's prefix, so every take purge read scanned the mutes; format 7 moved them (see "Sub-tags" below). |
+| `F 0x12 id` | u64 big-endian | The store-private write token of fact row `id` (`facts.rs`, counter `M next_fact_write_token`): every `write_fact` stamps a new one and a row delete removes it. The fact-embedding install writes a vector only while the row still carries the token its batch read; a row with no token answers `legacy:` plus the md5 of its record. |
 Sub-tags: each record kind has its own byte after `F`, assigned in the module that writes it. `0x0E`
-is retired (the v0.60.766.0 addon's inline generation ledger) and must not be reused; `0x12` is the
-next free byte (an earlier draft gave it to the extract rollup, which lives under `A 0x0A` instead; see below). `crates/gbrain-store/tests/key_registry.rs` scans the store source for every
+is retired (the v0.60.766.0 addon's inline generation ledger) and must not be reused; `0x13` is the
+next free byte (`0x12` is the fact write token; an earlier draft gave it to the extract rollup, which lives under `A 0x0A` instead; see below). `crates/gbrain-store/tests/key_registry.rs` scans the store source for every
 `(family, sub-tag)` a module declares and fails when two record kinds share one, so a new kind takes
 a free byte or the build fails. Format 7 split `F 0x10`: take purges kept it and the loop mutes moved
 to `0x11` (the loop mutes were the smaller set to move; a brain's mutes are a handful, its take
@@ -218,7 +221,9 @@ fact purge ledger (`fact_purges`) and the take purge ledger (`take_purges`) add 
 The page guard (`refuse_purged_page`) refuses a page write that stores a tombstoned content hash in its source with
 `purged_content`, as the `pages_refuse_purged` trigger does: `putPage` on every write, other page writes on insert or
 when the hash or source changes; a page with no hash (a segmented shell) passes. The restore replay
-(`belief/purge-mirror.ts`) still writes the ledger with raw SQL, which a Rust brain refuses.
+(`belief/purge-mirror.ts`) writes its page tombstones through the served `replayPagePurges` member: the same writer as
+`upsertPagePurges`, except a hash already tombstoned in the source keeps its `purged_at`, as the replay's master
+`ON CONFLICT` update does. This covers the page purge ledger only: the replay's fact and take purge inserts still use raw SQL.
 
 ### Relink attempts (`facts/relink.rs`)
 
@@ -309,9 +314,11 @@ reads serve both forms of `hasAttempts`.
   reads consult `fact_relink_attempts` and compute those counts and the `relink`, `reextract` and `manual` targets from it.
 - `countFactEmbeddingCoverage`, `countStaleFactEmbeddings` and `listOversizedStaleFacts` share one scan
   (`for_each_embeddable_fact`), which skips a withdrawn fact as `retainedFactEmbedding` does: a withdrawal at the
-  fact's source and visibility under `gbrain_fact_fingerprint` or `gbrain_fact_fingerprint_v1` of its text, or under a
-  hash a Postgres primary on glibc `en_US.utf8` gave it and a shadow seed copied (`trust::fingerprint::withdrawal_fingerprints`), whose
-  subject is the fact's page for a fact on `memory/members/...`, else `*` or the fact's entity. Unlike the write-time guard it gives an unbacked name key no extra subjects.
+  fact's source and visibility under the validated `WithdrawalMatcher`'s current or v1 hash of its text, whose subject
+  covers the fact by the write-time guard's rule (`purge.rs` `earliest_covering`). A fact on `memory/members/...` is
+  covered only by its own page's withdrawals. Any other fact is covered by `*`, its entity, the owned memory page it
+  sits on (the scope page, `memory/scope`), or, on an unbacked name key, any subject but an owned memory page. The
+  matcher uses one persisted native-v1 or en-us-v1 fold; it never unions hashes across folds.
   A fact is `partial` when its text is over 8000 UTF-16 units and the row is not stale.
 - The window reads sort by `created_at DESC` then `id DESC`; PGLite leaves a tie in
   `created_at` unordered. Rows come sorted by source id (and origin or slug) where PGLite's
@@ -344,8 +351,9 @@ Each member is one store call (a scan of the fact rows, no SQL). The TypeScript 
 ## Group 5: purge, withdrawal, relink and fence repair (`facts/purge.rs`)
 
 SQL in `src/core/engine-sql/facts-purge.ts`; each member sends the arguments of its `BrainEngine`
-member. Dates go out as microsecond ISO text. A fact's fingerprint is `fact_fingerprint` (the same
-normalization as `gbrain_fact_fingerprint`). An audit checkpoint row (a terminal or non-extractable
+member. Dates go out as microsecond ISO text. A fact's fingerprint is the current hash from the store's
+validated `WithdrawalMatcher` (the native fold matches `gbrain_fact_fingerprint`; a seeded store can use
+its persisted en-US fold). An audit checkpoint row (a terminal or non-extractable
 `source` with `EXTRACTION_COMPLETE` or `EXTRACTION_NOT_APPLICABLE` as the fact) is never a purge target,
 plan row or leftover. An unbacked entity is an entity slug with no `/` and no live page of the source.
 
@@ -362,7 +370,7 @@ plan row or leftover. An unbacked entity is an entity slug with no `/` and no li
 | `listHeldFenceFactRows` | A page's active fence rows by `row_num` then id, less rows whose `source` starts with `cli:extract-conversation-facts`. |
 | `listWithdrawalSlugs` | Sorted distinct `COALESCE(source_markdown_slug, entity_slug)` of the active rows with the fingerprint and visibility that the subject covers: `*`, the subject's entity, an unbacked-entity row unless the subject is an owned memory page, or a row on that page. |
 | `listDerivedRows` | One hop of the derivation walk (`derivedRowsFrom`): the rows derived from a frontier of `{ table, id }` inputs. It reads the store's `derivation_inputs` reverse index (["Derivation inputs"](#derivation-inputs-generationsderivation_inputsrs)): distinct, in `(derived_table, derived_id)` byte order, at most `limit`; a NUL in a table or id is `invalid_argument`. |
-| `expireFactsByWithdrawal` | The write: stamps `expired_at` now and `valid_until` at the lesser of its value and now on the same rows (by the text's fingerprint) and answers `[{ id }]` in id order. Run it on the engine, outside a transaction. |
+| `expireFactsByWithdrawal` | The write: stamps `expired_at` now and `valid_until` at the lesser of its value and now on the same rows (by the text's fingerprint) and answers `[{ id }]` in id order. The forget withdrawal (`facts/withdrawal.ts`) runs it inside its transaction, after it locks the pages and reads the fact row. |
 
 `SELECT *` rows (`findActiveSingleFact`) carry the stored `trust_tier` and `write_origin`, and null for
 the one column the store has not got: `source_window`. The `write_*` and `last_write_*` columns and
@@ -436,8 +444,8 @@ are walked, as `countPurgedPageFacts` does). Outcome markers are never claims. M
 | `listQueuedPagePurges(sourceId, after, limit)` | `[{ id, slug, page_id }]`: the source's queued `delete_page` requests with `intent.purge` true after sequence `after`, by sequence, up to `limit`, each with the id of the page at its slug (`null` for none). Reads the journal's request records. `after` that is not an integer refuses |
 | `listPageLinkStreams(sourceId, pageId)` | the slug of the stream of every link to or from the page (the origin page's slug when the link has one), in byte order, for the streams in `sourceId` |
 | `readPurgePageBody(pageId)` | `{ content_hash, body_generation }` of the page; `null` for none. A page with no segmented body state reads generation 0 |
-| `listPageMirrorFacts(sourceId, slug)` | `[{ fact_hash, visibility, subject }]`: each distinct claim of the page that is not an outcome marker, `fact_hash` the `gbrain_fact_fingerprint`, `subject` the entity or `*` |
-| `listPageMirrorTakeHashes(pageId)` | the fingerprint of each distinct take claim of the page, in byte order |
+| `listPageMirrorFacts(sourceId, slug)` | `[{ fact_hash, visibility, subject }]`: each distinct claim of the page that is not an outcome marker, `fact_hash` the current hash from the store's validated fingerprint context, `subject` the entity or `*` |
+| `listPageMirrorTakeHashes(pageId)` | the current hash from the store's validated fingerprint context for each distinct take claim of the page, in byte order |
 | `countPageCascadeRows(pageId)` | `{ chunks, versions, takes, timeline }` of the page |
 | `listPageVersionSourcePaths(pageId)` | the distinct source paths of the page's versions, up to 64, in byte order |
 | `listPageVersionBodiesForPurge(pageId)` | the page's newest 1000 versions, newest first: title, type, both text columns (null for a segmented snapshot), frontmatter, tags, `body_storage`, `body_generation`, and the content hash of a segmented snapshot (an inline snapshot answers `null`, as the SQL engines' inline insert leaves the column null) |
@@ -498,10 +506,10 @@ redaction, the generation ledger scrub), so `delete_page --purge` is guarded unt
 | `closedLoopWithActiveFact` | One closed loop whose commitment fact is still active. | Served from `facts/loops.rs`: a `done` or `dropped` loop whose fact exists with no `expired_at` |
 | `countLabelFacts` | The bounded count of evidenced label facts. | Served: the active facts of `segmentSource` whose context holds the `%text%` of `contextLike`, on a live page whose body or timeline has a line that opens with `**`, a label, any `[[:space:]]` and `:**` (ASCII case folding; `[[:space:]]` is the musl `iswspace` set PGLite reads, where Postgres on glibc also counts U+1680), on a page no active `extractor_version=N`-stamped audit fact decided, unsuperseded and no row's successor, named by no loop and covered by no withdrawal. The store counts up to `cap + 1` and the member caps it. `store-members/label-line.ts` reads the label line into its literal labels; any other pattern, a context pattern other than `%text%` and a cap that is not an integer refuse |
 | `listLabelFactCandidates` / `listSegmentedLabelPages` / `hasActiveAuditMarker` | The `repair conversation-labels` preview reads: each candidate with its evidence, the segmented census and the decided-page check. | Served from `facts/label_repair.rs`: the label line is read as in `countLabelFacts`; candidates by (source, page bytes, id), sources in byte order. Pinned by `tests/label_repair_reads.rs` |
-| `listExtractorFactsForClassification` | Expired fenceless extractor facts with page, withdrawal, duplicate, fence and receipt evidence. | Served from `facts/extractor_classify.rs`: the facts of the sources whose `source` starts with `cli:extract-conversation-facts`, expired, with no `row_num`, a `source_markdown_slug` (of `slug` when set) and no `retired: conversation-labels` in `context`. `page_id` / `page_deleted` name the provenance page, live or soft-deleted; `withdrawn` is a withdrawal of the source at the fact's visibility with either fingerprint under `*` or the fact's entity; `active_duplicate` is an active row of the page with the same visibility, fingerprint and entity; `fence_history` is any row of the page from another source. `receipt` / `receipt_consumer` are the `request_id` and `consumer_version` of the write journal's lowest-sequence `committed` request of the page whose `completed_at` is the fact's `expired_at`; the read writes nothing there. `expired_at` is UTC microsecond text. By source id, page slug, id |
+| `listExtractorFactsForClassification` | Expired fenceless extractor facts with page, withdrawal, duplicate, fence and receipt evidence. | Served from `facts/extractor_classify.rs`: the facts of the sources whose `source` starts with `cli:extract-conversation-facts`, expired, with no `row_num`, a `source_markdown_slug` (of `slug` when set) and no `retired: conversation-labels` in `context`. `page_id` / `page_deleted` name the provenance page, live or soft-deleted; `withdrawn` is a withdrawal of the source at the fact's visibility with either current/v1 hash from the validated matcher context under `*` or the fact's entity; `active_duplicate` is an active row of the page with the same visibility, current context hash and entity; `fence_history` is any row of the page from another source. `receipt` / `receipt_consumer` are the `request_id` and `consumer_version` of the write journal's lowest-sequence `committed` request of the page whose `completed_at` is the fact's `expired_at`; the read writes nothing there. `expired_at` is UTC microsecond text. By source id, page slug, id |
 | `listClosedConsolidationTies` | Active typed facts consolidation closed at their own instant, with the facts of their take that state the same claim then. | Served from `facts/repair_previews.rs`: no `expired_at`, a claim metric, an entity, `consolidated_into` set and `valid_until` equal to `valid_from`; `partners` are the other facts of the source in the same take with the same metric, unit and period (`IS NOT DISTINCT FROM`) and `valid_from`, or null for none. `valid_from` is `timestamptz::text` in UTC. By (source, id) |
 | `listPagelessEntityFacts` | Every entity slug with no live page: its database-only fact ids and its fenced fact count. | Served: facts with an entity grouped by (source, slug); `ids` are the rows with no `row_num` (null for none), `fenced` counts the rest; a slug whose page row is live is dropped, a soft-deleted page does not count. By (source, slug) in byte order (Postgres orders in the database collation: the same for lowercase slugs) |
-| `listOntologyFactCandidates` | Ontology rows with the fence step's signature and their withdrawn, consolidated and duplicate flags. | Served: facts with a dimension, an entity and a `source`, that are not a conversation-extractor slot, with a `row_num` or a `source_markdown_slug` other than `source`. `withdrawn` is the extractor read's rule (either fingerprint, subject `*` or the entity); `duplicate` is another row with the same entity, dimension, value hash, `source_markdown_slug = source` and `valid_from`. `expired_at` is the UTC microsecond text. By id across the sources |
+| `listOntologyFactCandidates` | Ontology rows with the fence step's signature and their withdrawn, consolidated and duplicate flags. | Served: facts with a dimension, an entity and a `source`, that are not a conversation-extractor slot, with a `row_num` or a `source_markdown_slug` other than `source`. `withdrawn` is the extractor read's rule (the validated matcher's current/v1 hashes, subject `*` or the entity); `duplicate` is another row with the same entity, dimension, value hash, `source_markdown_slug = source` and `valid_from`. `expired_at` is the UTC microsecond text. By id across the sources |
 | `listDuplicateFactRows` | Active facts that share a source, visibility, speaker and fingerprint with another such fact. | Served: no `expired_at`, no `superseded_by`, `valid_until` unset or after the store clock's now, `source` not in `excludedSources`; the fenced flag is a `row_num`, a page slug and a `source` that does not start with `cli:`. Groups order by (source, visibility, fingerprint, speaker) in byte order, rows by fenced first, `created_at`, id. The statement's extra `created_at` and `n` columns are not part of the row |
 | `listFactsOnValidDay` | The unexpired facts of a source whose `valid_from` falls on a UTC day. | Served from `facts/repair_previews.rs`: no `expired_at` and the UTC date of `valid_from` equal to `day` (a `YYYY-MM-DD` real date: any other spelling refuses, where the SQL's `$2::date` reads more). `valid_from` is `timestamptz::text` in UTC and `valid_until_day` the UTC day of `valid_until`. By id |
 | `readLivePageByPath` | The live page of a source recorded at a `source_path` (the lowest id), or null. | Served from `write_guards.rs` through the live-origin index: the live pages of the source whose origin is `path`; an empty path is never an origin, so reads null (the SQL would match an empty `source_path`) |
@@ -511,7 +519,7 @@ redaction, the generation ledger scrub), so `delete_page --purge` is guarded unt
 | `listOrphanedFenceRows` | The unexpired fence rows of a source whose page is not live, with that page's slug. | Served from `facts/repair_home.rs`: by id |
 | `readFactSnapshots` | The named facts of a source as the 27-column `jsonb_build_object` snapshot. | Served from `facts/repair_home.rs`: times are the text `jsonb` gives a `timestamptz` (`2026-02-03T10:11:12.345+00:00`); `lock` (FOR UPDATE, a SQL transaction only) refuses on Rust. By id |
 | `countPurgedPageFacts` | The bounded count of facts of a purged page, by class. | Served: the active facts of a page-extraction source (`mcp:put_page`, `sync:import`, `file_upload`, `code_import`) filed on no page, whose context head (the text before the first ` — `) is not empty, holds no `[[:space:]]` (the musl set PGLite reads, where Postgres on glibc also counts U+1680) and names no page row, live or soft-deleted, of the fact's source. A fact counts when its head holds a `/` (ambiguous) or a `page_purges` row of its source names the head at or after its `created_at` (evidenced), and no withdrawal, successor, referring row or loop holds it. The store lists up to `cap + 1` and the member caps and counts them; a cap that is not an integer refuses |
-| `listUnwithdrawnFacts` | Facts a facts-fence generation retired that no withdrawal covers. | Served: per fact id the newest `fenceKind` generation of the sources (not `held`, owner `page:<slug>`, `slug` when set) whose retired item has an object preimage with an `id`, a `row_num` and no `expired_at`; listed when the fact, in the same source, is expired, has no `row_num`, has the preimage's `fact` and `visibility` and is not a conversation extractor's. `withdrawn` applies `withdrawalCoversFactSql` to the source's withdrawals under any of the fact's `withdrawal_fingerprints` (the current and v1 fingerprints and the hashes a Postgres primary on glibc `en_US.utf8` gives a claim holding U+0085, U+1680 or a letter that locale lowercases differently, which a shadow seed copies as they are).; `active_duplicate` is an active row on the page with the same fingerprint and entity and a compatible attribution. By (source, slug) byte order (the SQL pins `COLLATE "C"`), then id. The `gbrain repair unwithdrawn-facts` command does not call this read on the Rust engine (it uses `executeRaw`, which the Rust engine refuses) |
+| `listUnwithdrawnFacts` | Facts a facts-fence generation retired that no withdrawal covers. | Served: per fact id the newest `fenceKind` generation of the sources (not `held`, owner `page:<slug>`, `slug` when set) whose retired item has an object preimage with an `id`, a `row_num` and no `expired_at`; listed when the fact, in the same source, is expired, has no `row_num`, has the preimage's `fact` and `visibility` and is not a conversation extractor's. `withdrawn` checks the source's withdrawals against the validated `WithdrawalMatcher`'s current and v1 hashes of the fact, then applies `withdrawalCoversFactSql`. `active_duplicate` is an active row on the page with the same current context hash and entity and a compatible attribution. By (source, slug) byte order (the SQL pins `COLLATE "C"`), then id. The `gbrain repair unwithdrawn-facts` command does not call this read on the Rust engine (it uses `executeRaw`, which the Rust engine refuses) |
 
 
 Rules of the four served members:
@@ -520,7 +528,7 @@ Rules of the four served members:
   `ORDER BY f.source_id, f.id` under the C collation the parity brains use. The two id-keyed reads
   (`listSessionFactTwins`, `listWorldFactsFromPrivateSources`) answer by id; an id with no fact answers
   nothing.
-- A fact's fingerprint is `gbrain_fact_fingerprint`. `IS NOT DISTINCT FROM` on `entity_slug` is plain
+- A fact's fingerprint is the current hash from the store's validated fingerprint context. `IS NOT DISTINCT FROM` on `entity_slug` is plain
   equality of the optional text. `COALESCE(source, '') <> ALL(lanes)` is "not in a lane"; with no lanes every
   fact is outside and none is inside.
 - `listWorldFactsFromPrivateSources` derives privacy from the page, not from a setting the store holds: the
@@ -556,7 +564,7 @@ serve them.
 | `listSettledSessionFacts`, `reattributeSessionFacts`, `listOtherAttributedFactIds` | `facts` | `attributed_to`, `context`, `superseded_by`, `row_num`; the re-attribution appends its note once and runs in a transaction. |
 | `listFenceRewriteRows`, `expireCapturedFacts`, `listExpiredFactIds` | `facts` | `row_num`, `expired_at`, `context`; the expiry puts its context before the fact's own. |
 | `listPagelessEntityFacts`, `readEntityRehomeState`, `rehomeEntityFacts`, `listSourceIncarnations` | `facts`, `pages`, `sources` | Live-page lookups by (source, slug), database-only facts keyed by entity, and the source `incarnation` as text. |
-| `listActiveSourceIds`, `listUnarchivedSourceIds` (served) | `sources` | The source ids in byte order; `archived` is false or unset. |
+| `listActiveSourceIds` (native only: its caller `facts/claim-conflicts.ts` refuses on a Rust brain before it reads) | `sources` | The source ids in byte order; `archived` is false or unset. |
 | `readRepairBrainId` (served) | `persistence_brain` | The brain id row, or null (callers fall back to `host`). The TypeScript member answers what `readPersistenceBrainId` answers. |
 | `listAgentSessionTakeCandidates`, `retireSessionTakes`, `listInactiveTakeIds` (served) | `takes`, `facts` | The `consolidated_into` and `consolidated_at` columns of facts and the take columns `kind`, `holder`, `active`, `resolved_at`, `created_at`. |
 | `listSettledSessionFacts`, `reattributeSessionFacts`, `listOtherAttributedFactIds` (served) | `facts` | `attributed_to`, `context`, `superseded_by`, `row_num`; the re-attribution appends its note once and runs in a transaction. |
@@ -617,11 +625,11 @@ source).
 `withdrawal_guard.rs` is `gbrain_preserve_fact_withdrawal`. It runs on every insert (`write_fact` with no stored
 row, the withdrawal half of `gbrain_guard_inserted_facts`) and on the rows these two writes (and the ontology repair
 writes) change. A row that is already expired is left alone. Otherwise the earliest withdrawal of the same source and
-visibility whose claim fingerprint (current, v1, or a hash a Postgres primary on `en_US.utf8` gave it that a shadow seed
-copied: `withdrawal_fingerprints`) and subject reach the row expires it and clamps `valid_until` to
+visibility whose hash is the claim's current or v1 hash under the store's validated `WithdrawalMatcher` context and whose
+subject reaches the row expires it and clamps `valid_until` to
 the withdrawal time when that is earlier. A row on a `memory/members/` page matches only a withdrawal of its own page
-slug; any other row matches subject `*`, its entity, or (when it is unbacked and not an owned memory subject) any
-subject. So `insertFact`, `insertFacts` and the ontology inserts run it on every row they insert, after the purge
+slug; any other row matches subject `*`, its entity, the owned memory page it sits on (the scope page,
+`memory/scope`), or (when it is unbacked and the subject is not an owned memory page) any subject. So `insertFact`, `insertFacts` and the ontology inserts run it on every row they insert, after the purge
 refusal. Of the updates, every member whose Postgres `UPDATE` sets a watched column (`fact`, `source_id`, `visibility`,
 `entity_slug`, `expired_at`) on a row it can leave active applies it before `write_fact`: these repair writes,
 `restoreOntologyFact`, `placeRelinkedFact`, `linkConversationFact`, `restoreSupersededFact`, `restoreFactPreimage` and
@@ -633,7 +641,7 @@ The six ontology re-key and repair members (`listRekeyLosers` and its four write
 `restoreOntologyFact`) are `facts/ontology_repair.rs`; `restoreOntologyFact` also applies the withdrawal guard. See
 `ontology.md`, "Ontology re-key and repair statements".
 
-## Group 5: the rest of the facts write and recall sites (not yet in Rust)
+## Group 5: the rest of the facts write and recall sites (partly in Rust)
 
 Thirty-seven members that were raw `executeRaw` statements in seventeen callers (`src/core/facts/absorb-log.ts`, `backstop.ts`,
 `embedding-identity.ts`, `slot-tagging.ts`, `subject-infer.ts`, `writeback-settings.ts`, `retire.ts`, `contested-claims.ts`,
@@ -642,16 +650,22 @@ Thirty-seven members that were raw `executeRaw` statements in seventeen callers 
 `src/core/engine-sql/facts-recall.ts` (`readFactsEmbeddingColumn`, `listNearestFacts`, `listSlotRows`, `listPoolUnbackedKeys`,
 `listCallOffCueFacts`, `listPoolEntityPairs`, `listFactRowsByIds`) and thirty are in `facts-trust.ts`. Each runs the
 statement its caller ran, except `listNearestFacts`, which binds the embedding model, dimensions and vector literal twice
-(dimensions once when the column type is declared), so its `$n` numbers differ from the old text. Except `readFactForForget`, `expireFactSuperseded`, `expireFactAtDate` and `readWithdrawalAnchor`
-(served by `facts/forget.rs`, below) the fifteen of `facts/remember_reads.rs` and the six of `facts/recall.rs` (both below), none is implemented on Rust
-yet: each is named `facts` in `rust-engine/members.ts` and refuses by name with `engine_capability_missing` until the store
-serves it.
+(dimensions once when the column type is declared), so its `$n` numbers differ from the old text. A Rust brain serves the members marked (served) in the table below:
+`readFactForForget` (`store-members/facts-cycle.ts`), `expireFactSuperseded` and `expireFactAtDate` (`store-members/facts.ts`;
+`facts/forget.rs` with `readWithdrawalAnchor`, below), `readPendingWriteReceipt` and `lockSourceShared`
+(`store-members/facts-write-path.ts`), `lockAgentWritebackSetting` (`store-members/part7-facts.ts`), `recordDerivationEdges`
+(`store-members/facts-purge.ts`), the remember reads of `store-members/facts-remember.ts` (`facts/remember_reads.rs`, below)
+and the six of `facts/recall.rs` (below). `expireDerivedFacts`, `deactivateDerivedTakes`, `softDeleteDerivedPages`,
+`markNeedsRederive` and `listDerivedRows` are named `pages` in `rust-engine/members/facts.ts` and refuse with
+`engine_capability_missing` (no Rust store member yet). The other members of the table have no adapter on a Rust brain.
+No code in `src/` calls `readPendingWriteReceipt`, `readFactActivity`, `expireFactSuperseded`, `expireFactAtDate`,
+`listFactsToRetireFromPage`, `recordDerivationEdges` or `readFactForForget` yet, so their adapters serve no caller.
 
 | Group | Members | What the store would need |
 | --- | --- | --- |
-| Write gate | `readPendingWriteReceipt`, `lockSourceShared`, `lockAgentWritebackSetting`, `readMemberPageWithdrawal`, `readClaimWithdrawal`, `readFactVisibility`, `readReplacementTarget`, `readPairFactRow`, `readFactActivity`, `readReviewAcceptedMark` | The write-gate receipt, the shared source lock and advisory lock for the writeback setting, member-page withdrawal, the withdrawal a forgotten claim meets, fact visibility and the replacement and pair rows. |
-| Expiry and supersession | `expireSupersededFact`, `restoreSupersededFact`, `expireFactSuperseded`, `expireFactAtDate`, `expireDerivedFacts`, `deactivateDerivedTakes`, `softDeleteDerivedPages`, `markNeedsRederive` | `expired_at`, `superseded_by` and the derived-row columns; each update runs in the caller's transaction. |
-| Provenance and listing | `listOversizedStaleFacts`, `listLivePersonTitles`, `listLiveEntityPages`, `readLiveFactEntityPage`, `listFactsToRetireFromPage`, `listContestedProposalPairs`, `recordDerivationEdges`, `listDerivedRows`, `readFactForForget`, `readWithdrawalAnchor` | Live-page lookups, the oversized-fact scan cap, derivation edges and the proposal tables. |
+| Write gate | `readPendingWriteReceipt` (served), `lockSourceShared` (served), `lockAgentWritebackSetting` (served), `readMemberPageWithdrawal` (served), `readClaimWithdrawal` (served), `readFactVisibility` (served), `readReplacementTarget` (served), `readPairFactRow`, `readFactActivity` (served), `readReviewAcceptedMark` | The write-gate receipt, the shared source lock and advisory lock for the writeback setting, member-page withdrawal, the withdrawal a forgotten claim meets, fact visibility and the replacement and pair rows. |
+| Expiry and supersession | `expireSupersededFact`, `restoreSupersededFact`, `expireFactSuperseded` (served), `expireFactAtDate` (served), `expireDerivedFacts`, `deactivateDerivedTakes`, `softDeleteDerivedPages`, `markNeedsRederive` | `expired_at`, `superseded_by` and the derived-row columns; each update runs in the caller's transaction. |
+| Provenance and listing | `listOversizedStaleFacts`, `listLivePersonTitles`, `listLiveEntityPages`, `readLiveFactEntityPage`, `listFactsToRetireFromPage` (served), `listContestedProposalPairs`, `recordDerivationEdges` (served), `listDerivedRows`, `readFactForForget` (served), `readWithdrawalAnchor` | Live-page lookups, the oversized-fact scan cap, derivation edges and the proposal tables. |
 | FTS index | `readFactsFtsIndexState`, `swapFactsFtsIndex` | The `facts` full-text index language and its swap. |
 | Recall pool | the seven `facts-recall.ts` members | The embedding column, nearest-vector scan, slot rows, unbacked keys, call-off cues, entity pairs and rows by id (all seven are served: `listFactRowsByIds` by `facts/remember_reads.rs`, the other six by `facts/recall.rs`). |
 
@@ -685,7 +699,7 @@ the napi family is `families/facts_forget.rs`.
 | `readFactForForget(id)` | The fact by id in any source: `id`, `source_id`, `entity_slug`, `row_num`, `source_markdown_slug`, `expired_at` (a `Date` on the TypeScript side) and `visibility`; `null` for an id below 1 or one that names nothing. |
 | `expireFactSuperseded(factId, validUntil)` | For an unexpired fact: `valid_until` = the given instant (or a bare date as its midnight UTC), else `GREATEST(valid_from, LEAST(COALESCE(valid_until, now), now))`; `expired_at` = now. A missing or expired fact is left alone. |
 | `expireFactAtDate(factId, today)` | For an unexpired fact: `valid_until` = `today` at midnight UTC, `expired_at` = now. |
-| `readWithdrawalAnchor(factId, sourceId)` | `{ withdrawn }` for a fact of `sourceId`: true when a ledger row of the source has the fact's visibility, the fact's current or v1 fingerprint, and a subject the withdrawal reaches (`facts/generations.rs` `covers_fact`: a member page's own subject, else `*`, the entity, an unbacked name key or the owned memory page). `null` when the fact is gone or in another source. |
+| `readWithdrawalAnchor(factId, sourceId)` | `{ withdrawn }` for a fact of `sourceId`: true when a ledger row of the source has the fact's visibility, a fingerprint from the store's validated `WithdrawalMatcher`, and a subject the withdrawal reaches (`facts/generations.rs` `covers_fact`: a member page's own subject, else `*`, the entity, an unbacked name key or the owned memory page). `null` when the fact is gone or in another source. |
 
 Both writes go through `write_fact`, so the trust stamp and the purge refusal apply as they do for `expireFact`.
 The TypeScript members refuse (`engine_capability_missing`) an id that is not a whole number, a `validUntil` that is not an
@@ -695,6 +709,12 @@ expires through the withdrawal ledger.
 Parity: `test/engine-parity/forget-members.test.ts` (the members one by one) and `forget-whole.test.ts` (a whole
 `forgetFactInFence` and the `forget_fact` operation). `readFactActivity` (the proposal review's candidate read) is served
 by `facts/remember_reads.rs`, below.
+
+Withdrawal matching follows the persisted seed context, not an unconditional union of native and source-locale hashes.
+The shared matcher checks the current and v1 hashes within that context. Backing reads compare normalized claim
+identity in the same context, so an unrelated public row cannot expose a private withdrawal through another fold.
+Seeded stores with unknown text rules refuse use until verified non-destructive reseed; older addons refuse stores
+that need the new context metadata. Fresh native stores retain native matching.
 
 ## Remember reads and supersession writes (`facts/remember_reads.rs`)
 
@@ -718,9 +738,9 @@ apply as they do for `expireFact`, and a `superseded_by` that names no fact refu
 | `readPairFactRow(id, lock)` | One fact in any source, with the columns `id, source_id, entity_slug, visibility, fact, expired_at, valid_from, valid_until, superseded_by, row_num, source_markdown_slug`. `lock` changes nothing: every store write is serialised. |
 | `expireSupersededFact({ oldId, sourceId, newId, until })` | For an unexpired fact of the source: `valid_until` = `until`, else `GREATEST(valid_from, LEAST(COALESCE(valid_until, now), now))`; `expired_at` = now; `superseded_by` = `newId`. Answers the row count (1 or 0). |
 | `restoreSupersededFact({ oldId, sourceId, expiredAt, validUntil, supersededBy, expectedSupersededBy })` | Puts the three columns back for a fact of the source whose `superseded_by` is `expectedSupersededBy` (`IS NOT DISTINCT FROM`, so null matches null). Answers the row count. |
-| `readReplacementTarget({ targetId, sourceId, excludePrivate, ownPage, lock })` | The whole row of the fact in the source with `withdrawn`: a ledger row of the source and visibility under the fact's current or v1 fingerprint that `covers_fact` reaches (a member page's own subject, else `*`, the entity, an unbacked name key or the owned memory page). With `excludePrivate` the remote provenance floor applies (`hidden_by_private_provenance` with `provenanceOnly`), except to a row on `ownPage`; the TypeScript member serves only the floor `storeFloorPolicy` reads and refuses any other caller. |
-| `readMemberPageWithdrawal({ sourceId, visibility, fact, entitySlug, page, ... })` | The withdrawal a remote save onto member page `page` meets (GST-2346). Candidates are the ledger rows of the source and visibility under the claim's current or v1 fingerprint with subject `page` (counted as they are), or `*` or the claim's entity, which count only when they withdrew a row the page's member reads: an expired row of the same visibility and current fingerprint that `withdrawal_covers` reaches, on `page` itself or, for a world row, on pages the page's member's policy does not hide (the provenance and entity pages, `page_hidden`). For the brain owner (`owner`) a row of either visibility counts. The most specific subject first, then the newest; `withdrawn_at` as `timestamptz::text`. |
-| `readClaimWithdrawal({ sourceId, visibility, fact, entitySlug, ownPage, excludePrivate })` | The withdrawal a save of claim `fact` meets (`factWithdrawnRefusal`). Candidates are the ledger rows of the source and visibility under the claim's current or v1 fingerprint with subject `*`, the claim's entity or `ownPage`. With `excludePrivate` the remote provenance floor applies (`hidden_by_private_provenance` with `provenanceOnly`), except to a row on `ownPage`: a candidate counts only when it reached a row the caller sees or reached no row, and when the claim's reached rows are all hidden the answer is `{ hidden: true, row: null }`. A non-`*` subject first, then the newest; `withdrawn_at` as `timestamptz::text`. |
+| `readReplacementTarget({ targetId, sourceId, excludePrivate, ownPage, lock })` | The whole row of the fact in the source with `withdrawn`: a ledger row of the source and visibility under the fact's current or v1 hash in the validated matcher context that `covers_fact` reaches (a member page's own subject, else `*`, the entity, an unbacked name key or the owned memory page). With `excludePrivate` the remote provenance floor applies (`hidden_by_private_provenance` with `provenanceOnly`), except to a row on `ownPage`; the TypeScript member serves only the floor `storeFloorPolicy` reads and refuses any other caller. |
+| `readMemberPageWithdrawal({ sourceId, visibility, fact, entitySlug, page, ... })` | The withdrawal a remote save onto member page `page` meets (GST-2346). Candidates are the ledger rows of the source and visibility under the claim's current or v1 hash in the validated matcher context with subject `page` (counted as they are), or `*` or the claim's entity, which count only when they withdrew a row the page's member reads: an expired row of the same visibility and current context hash that `withdrawal_covers` reaches, on `page` itself or, for a world row, on pages the page's member's policy does not hide (the provenance and entity pages, `page_hidden`). For the brain owner (`owner`) a row of either visibility counts. The most specific subject first, then the newest; `withdrawn_at` as `timestamptz::text`. |
+| `readClaimWithdrawal({ sourceId, visibility, fact, entitySlug, ownPage, excludePrivate })` | The withdrawal a save of claim `fact` meets (`factWithdrawnRefusal`). Candidates are the ledger rows of the source and visibility under the claim's current or v1 hash in the validated matcher context with subject `*`, the claim's entity or `ownPage`. With `excludePrivate` the remote provenance floor applies (`hidden_by_private_provenance` with `provenanceOnly`), except to a row on `ownPage`: a candidate counts only when it reached a row the caller sees or reached no row, and when the claim's reached rows are all hidden the answer is `{ hidden: true, row: null }`. A non-`*` subject first, then the newest; `withdrawn_at` as `timestamptz::text`. |
 
 The TypeScript members refuse (`engine_capability_missing`) an id that is not a whole number and a time that is not an ISO
 instant. `readMemberPageWithdrawal` is served for any member that meets no folder rule. For a member that is not the brain
@@ -729,8 +749,11 @@ owner the policy is `readPolicyFragment('pp', identity, true, [])`; for the owne
 compares each with its reference rendering, as the other privacy members do. Under `ownerRead` a derived page's origins are
 judged by the owner's identity (`gbrain_access_origin_hidden_for`: an origin closes the page only when it names readers and
 none is the owner), and the owner-only test is off. The store keeps no folder rule, pending coverage or audience member, so
-those parts of the rule pass. A non-empty `satisfied` list, and an owner identity with no member principal (the rule renders
-`FALSE`), refuse. A whole `remember` on a brain
+those parts of the rule pass. A non-empty `satisfied` list refuses. An owner identity with no valid member principal (the SQL
+owner rule renders `FALSE`) does not refuse: the member sends the member page policy with `denyOtherPages`. A withdrawn
+row on `page` itself still counts. A row off the page counts only when neither its source page nor its entity page has a
+pages row (a soft-deleted page still has one), as the SQL's two `NOT EXISTS` tests give when the rule is `FALSE`; the
+parity case is in `test/engine-parity/first-day-fact-bindings.test.ts`. A whole `remember` on a brain
 with no signing key goes through the persistence consumer, which calls `readReplacementTarget` and `readFactVisibility`
 only; `readSupersessionReplacement`, `linkSupersededFact` and `readFactEntitySlugById` run only in the legacy
 `writeSingleFact` path, so only the member case exercises them.
@@ -764,22 +787,25 @@ fact gate (row 32e-b-4). `hnswIterativeScan` only changes the Postgres plan, so 
 Parity: `test/engine-parity/recall-members.test.ts` (edges of each member and the pool functions a search and a recall call, whole),
 and the same members in `facts-rest-sites.test.ts`.
 
-## Quote and slot-history reads (`facts/quoted.rs`)
+## Quote and slot-history reads (`facts/quote.rs`, `facts/quoted.rs`)
 
-Four `facts-recall.ts` members serve the reads that decide how a fact or a page reaches a model (`search/transcript-quote.ts`)
-and the bare-name page lookup of a slot-history question (`search/slot-history.ts` `entityKeys`). The TypeScript members are
-`rust-engine/store-members/facts-quoted.ts`; the napi family is `families/facts_quoted.rs`.
+`search/transcript-quote.ts` decides how a fact reaches a model. Its quoted-page read (`factsFromQuotedPages`) calls the
+BrainEngine member `listFactQuotedPageMatches`, which a Rust brain serves (`rust-engine/store-members/facts-trust.ts`;
+napi family `families/facts_trust.rs`). Its tier floor for an untrusted reader (`ownerTierFacts`, reached from
+`quoteFacts`) runs its own `SELECT ... trust_tier` through `engine.executeRaw`, which is `raw_sql` on a Rust brain
+(`rust-engine/members.ts`) and refuses. The bare-name page lookup of a slot-history question (`search/slot-history.ts`
+`entityKeys`) also reads through `executeRaw` and refuses on a Rust brain.
 
-| Member | What the store does |
+The store also has the native methods below. The SQL statements of the first two are in `src/core/engine-sql/facts-trust.ts`.
+No TypeScript code calls any of the three, so they serve no BrainEngine call yet.
+
+| Native method | What the store does |
 | --- | --- |
 | `listFactsFromQuotedPages(ids, pageTypes, backstopSessions)` | Of `ids`, the facts taken from a page of one of `pageTypes` in the fact's own source: the page `source_markdown_slug` names, or the page a backstop fact's `source_session` names (the first `(source, prefix)` pair whose source is the fact's and whose prefix starts the session; the slug is the rest). A soft-deleted page counts. Or the page a `derivation_inputs` edge of the fact names (input table `pages`, an id of 1 to 18 digits, leading zeros allowed), in any source, soft-deleted or not, as the SQL joins `pages.id`. Ascending ids. |
-| `listFactIdsAtTrustFloor(ids, floor)` | Of `ids`, the facts whose stored tier ranks at or above `floor` (`trustRankSql`: a name that is no tier ranks 0; an empty name, a record from before the store kept the column, is `unknown`). A floor that names no tier is refused. |
-| `readPageTypesByIds(ids)` | `{ id, type }` of each page id, soft-deleted pages included; an id with no page is absent. |
+| `listOwnerTierFacts({ ids, floor })` | Of `ids`, the facts whose stored tier ranks at or above `floor` (`trustRankSql`: a name that is no tier ranks 0; an empty name, a record from before the store kept the column, is `unknown`). A floor that names no tier is refused. |
 | `listReadablePageSlugs(sourceId, slugs, scope, limit)` | Of `slugs` in `sourceId`, the pages `pageReadFilter(.., live = true)` admits under `scope` (the chunk reads' page policy: privacy, trust floor and flag suppression, not soft-deleted, not quarantined, a live source), at most `limit`. The scope's own `sourceId` / `sourceIds` do not narrow the read. The SQL has no `ORDER BY`; the store keeps the asked order. |
 
-The TypeScript member of `listReadablePageSlugs` resolves the privacy policy as the chunk reads do (a caller's readers are
-allowed) and ignores `requireSafeChunks`, which `pageReadFilter` does not read.
-Parity: `test/engine-parity/facts-quoted.test.ts`.
+Parity of the served quoted-page read: `test/engine-parity/facts-quoted-page-matches.test.ts`.
 
 ## Write-path, repair and fence-cycle reads (`facts/write_path.rs`)
 
@@ -793,8 +819,8 @@ is `families/facts_write_path.rs`.
 | `listLivePersonTitles(sourceId, slugs)` | The `listLivePageTitles` rows whose page is `type = 'person'` and not retired (`retiredPageSql`). |
 | `listLiveEntityPages({ sourceId, slugs, policy })` | `{ slug, title, type, world_readable }` of each live, non-retired page at the slugs, by slug; `world_readable` is `!page_hidden` under `policy`, the no-caller page policy the member renders (`privatePagesFilterFragment` outside any caller record). Backs the slot tagger's entity-page filter (GST-4795). |
 | `listPageAliasNames(sourceId, slugs)` | `{ slug, alias_norm }` of each alias row at the slugs, by slug then alias; a deleted page's aliases too. |
-| `listCaptureDuplicateCandidates(opts)` | The facts of the source in `visibilities` with the candidate's fingerprint, unexpired, inside `valid_until`, spoken by nobody else, not `replacingPage`'s conversation-extractor rows and not on an owned memory page; newest first (`created_at`, then id), at most `scanLimit` (a negative limit is refused). |
-| `computeFactFingerprints(texts)` | `gbrain_fact_fingerprint` of each text, in order. |
+| `listCaptureDuplicateCandidates(opts)` | The facts of the source in `visibilities` with the candidate's current hash under the validated fingerprint context, unexpired, inside `valid_until`, spoken by nobody else, not `replacingPage`'s conversation-extractor rows and not on an owned memory page; newest first (`created_at`, then id), at most `scanLimit` (a negative limit is refused). |
+| `computeFactFingerprints(texts)` | The current hash from the store's validated fingerprint context for each text, in order. |
 | `listOversizedStaleFacts(opts)` | The stale embeddable facts (the scan of `countStaleFactEmbeddings`) longer than `maxTokens` bytes, by id, at most 10000; `id` as text. |
 | `listFenceRowClaims(sourceId, slug)` | `{ row_num, fact, source }` of the page's facts that hold a fence row, by id. |
 | `adoptFactIntoFence(sourceId, id, rowNum, slug, fact)` | In one store write, an unfenced fact of the source gets the row number, page and claim text; the withdrawal guard (`preserve_withdrawal`) runs before `write_fact`. A fenced row or another source's row is left alone; an id that is not an integer is refused as `bigint` input. |
@@ -803,7 +829,8 @@ is `families/facts_write_path.rs`.
 | `countSegmentedVersionsOfPage(sourceId, slug)` | The page's versions with `body_storage = 'segmented'`; 0 for a missing page. |
 
 `readPendingWriteReceipt` reads the persistence request store (`readWriteRequest`) and answers only a queued, running
-or recovering request. `lockSourceShared` resolves at once: the store's writer gate already serializes every write.
+or recovering request. `lockSourceShared` takes no lock of its own: it reads the source's membership through the store
+(`readSourceMembership`) only to enter the native transaction view, whose writer gate already serializes every write.
 `readFactsFtsIndexState` and `swapFactsFtsIndex` stay refused: they read and rebuild a Postgres catalog index
 (`pg_index`, `pg_get_indexdef`), which a store brain does not have.
 Parity: `test/engine-parity/facts-rest-sites.test.ts`, `facts-repair-sites.test.ts` and `facts-cycle-sites.test.ts`;
@@ -819,9 +846,9 @@ and their segment texts (`page_body::live_facts_slot_rows`).
 
 | Kind | Answer |
 |---|---|
-| `claim_keys` | Each claim with its subject (`*` for none) and `norm`: `fact_normalize` of its own text, else of the first source fact of its visibility whose fingerprint, then v1 fingerprint, is the claim's hash; null when none. |
-| `provenance_pages` | The distinct page ids of the facts of a key's visibility whose fingerprint is the sha256 of `norm` (the key's hash when `norm` is null), for subject `*`, the fact's entity, or the fact's owned memory page (`memory/members/…`, `memory/scope`). The page is `COALESCE(source_markdown_slug, entity_slug)` in the fact's source; a fact whose page was never written answers nothing. |
-| `claim_matches` | The distinct `(id, ambiguous)` of the candidates a key matches: no or the same visibility, subject `*` or the candidate's slug, the key's hash equal to the claim's fingerprint or v1. |
+| `claim_keys` | Each claim with its subject (`*` for none) and `norm`: the validated matcher's normalization of its own text, else of the first source fact of its visibility whose current, then v1 context hash is the claim's hash; null when none. |
+| `provenance_pages` | The distinct page ids of the facts of a key's visibility whose current validated-context hash is the sha256 of `norm` (the key's hash when `norm` is null), for subject `*`, the fact's entity, or the fact's owned memory page (`memory/members/…`, `memory/scope`). The page is `COALESCE(source_markdown_slug, entity_slug)` in the fact's source; a fact whose page was never written answers nothing. |
+| `claim_matches` | The distinct `(id, ambiguous)` of the candidates a key matches: no or the same visibility, subject `*` or the candidate's slug, the key's hash equal to the claim's current or v1 hash under the validated context. |
 | `inline_fence_pages` | Pages after `after` by id, at most `limit`, within `subjects` when given, whose truth or timeline holds `gbrain:facts:` and whose lowered truth or timeline matches every LIKE pattern of a key of their subject (no patterns match). |
 | `segment_fence_rows` | Live published rows of segmented pages with facts slots, after `(page, occurrence)`, one of whose whole slots (no `open_start`) matches every pattern of a key; each with its whole slot texts. A slot reads `substring` semantics; text that is not UTF-8 is refused, as `convert_from` is. |
 | `split_fence_slots` | Open slots (`open_start`) of those rows grouped by page, region and open start, with the bytes they hold, after `(page, region, open start)`, at most `limit`. |
@@ -857,26 +884,24 @@ holds a withdrawn or purged claim. It calls one member; PGLite and Postgres run 
 
 | Member | Answer |
 |---|---|
-| `hasWithdrawnFenceClaim(sourceId, [{ claim, visibility }], subject)` | Whether a withdrawal or a purge tombstone of the source has the fingerprint or the v1 fingerprint of a claim (`trust::fingerprint`, byte for byte the `gbrain_fact_fingerprint` and `_v1` hex), at the claim's visibility (`private` and `world` when it has none), under subject `*` or `subject` (any subject when `subject` is null). False for no claims. |
+| `hasWithdrawnFenceClaim(sourceId, [{ claim, visibility }], subject)` | Whether a withdrawal or a purge tombstone of the source has the current or v1 hash of a claim under the store's validated fingerprint context, at the claim's visibility (`private` and `world` when it has none), under subject `*` or `subject` (any subject when `subject` is null). False for no claims. |
 
-Both ledgers match both fingerprints, unlike `isFactWithdrawn`, whose purge half reads the fingerprint only: the SQL
-joins the union of `fact_withdrawals` and `fact_purges` on `fact_hash IN (fp, fp_v1)`. With a subject the store reads
+Both ledgers match the validated matcher's current and v1 hashes, unlike `isFactWithdrawn`, whose purge half reads the
+current hash only. With a subject the store reads
 two keys per ledger, visibility and hash; with none it scans the `source\0visibility\0` prefix and compares the hash
 after the subject. A NUL byte in any text is refused. Pinned by `test/engine-parity/withdrawal-fence.test.ts`,
 `test/withdrawal-fence-sql-pin.test.ts` and `rust/crates/gbrain-store/tests/withdrawal_fence.rs`.
 
 ## Slot-history reads (`facts/quoted.rs`)
 
-`listReadablePageSlugs` serves the bare-name page lookup of a slot-history question (`search/slot-history.ts`
-`entityKeys`). The TypeScript member is `rust-engine/store-members/facts-quoted.ts`; the napi family is
-`families/facts_quoted.rs`. The quote reads of `search/transcript-quote.ts` are `facts/quote.rs` (see Group 5).
+`listReadablePageSlugs` is the native method for the bare-name page lookup of a slot-history question
+(`search/slot-history.ts` `entityKeys`; napi family `families/facts_quoted.rs`). No TypeScript member calls it yet:
+`entityKeys` reads through `executeRaw`, which refuses on a Rust brain. The quote reads of `search/transcript-quote.ts`
+are under "Quote and slot-history reads" above.
 
-| Member | What the store does |
+| Native method | What the store does |
 | --- | --- |
 | `listReadablePageSlugs(sourceId, slugs, scope, limit)` | Of `slugs` in `sourceId`, the pages `pageReadFilter(.., live = true)` admits under `scope` (the chunk reads' page policy: privacy, trust floor and flag suppression, not soft-deleted, not quarantined, a live source), at most `limit`. The scope's own `sourceId` / `sourceIds` do not narrow the read, and `requireSafeChunks` is not read. The SQL has no `ORDER BY`; the store keeps the asked order. |
-
-The TypeScript member resolves the privacy policy as the chunk reads do (a caller's readers are allowed) and ignores
-`requireSafeChunks`, which `pageReadFilter` does not read. Parity: `test/engine-parity/facts-quoted.test.ts`.
 
 
 ## Group 5: search relevance and trust reads (`facts/trust.rs`)
@@ -892,8 +917,8 @@ The TypeScript member resolves the privacy policy as the chunk reads do (a calle
 | `readFactForOwnerAction` | `trust/owner-actions.ts` | yes | Served by `facts/trust_owner.rs`: the 16 bound columns in the SELECT's order, the stored tier, null for no fact. |
 | `listStandingPreferences` | `trust/review.ts` | yes | Served by `facts/trust_owner.rs`: the `standing_instruction` flag receipts and the source's claim state, with the owner floor and connector kinds the member passes. |
 | `listLexicalContestCandidates` | `trust/supersede-handlers.ts` | yes (`facts/contest.rs`) | Active rows of the entity, kind and visibility whose stamped tier ranks above the writer's (a writer that names no tier ranks 0), on `pageSlug` or, without one, on no owned memory page. Highest id first, at most 200; each row is `{ id, fact, trust_tier }`. |
-| `listFactsFromQuotedPages` | `search/transcript-quote.ts` | yes (`facts/quote.rs`) | The ids whose holding page, or the page a backstop fact's `source_session` names, has a type in `pageTypes`; a soft-deleted page counts. A fact whose recorded input page (`derivation_inputs`, an input id of digits) has such a type counts too. Ascending, each id once. |
-| `listOwnerTierFacts` | `search/transcript-quote.ts` | yes (`facts/quote.rs`) | The ids whose stamped tier ranks at or above `floor`; a floor that names no tier answers nothing. Ascending, each id once. |
+| `listFactsFromQuotedPages` | none | native only (`facts/quote.rs`); no TypeScript code calls it, see "Quote and slot-history reads" | The ids whose holding page, or the page a backstop fact's `source_session` names, has a type in `pageTypes`; a soft-deleted page counts. A fact whose recorded input page (`derivation_inputs`, an input id of digits) has such a type counts too. Ascending, each id once. |
+| `listOwnerTierFacts` | none | native only (`facts/quote.rs`); no TypeScript code calls it, see "Quote and slot-history reads" | The ids whose stamped tier ranks at or above `floor`. A floor that names no tier refuses with `invalid_argument` when `ids` is not empty; an empty `ids` answers nothing. Ascending, each id once. |
 | `listRestatedPrivateCopies` | `trust/supersede-handlers.ts` | yes | Served by `facts/trust_reads.rs`: the stored tier's rank against the writer's, the lowest id; any active world copy on the entity lifts it. |
 | `countDerivedFactTaint` | `trust/taint.ts` | yes | Served by `facts/trust_owner.rs`: `write_origin ? 'taint_inputs'` over every source. |
 
@@ -1104,8 +1129,8 @@ whether it is activation-suppressed (`trust::activation_suppressed`); both are n
 `held` is a `kind = 'fact'` hold of the page with status `held` and the row's fingerprint. `narrower`, with
 `hideHeld` only, is the held-cell rule above for an uncut claim over the page's live facts; the TypeScript
 member refuses a member caller or a private-facts grant (`engine_capability_missing`), as for `listHeldFenceCells`.
-`purged` is whether a fact purge tombstone at the incoming row's visibility names the claim's fingerprint under
-subject `*` or the page ("The fact purge ledger"). A NUL character or a row number outside `integer` refuses with
+`purged` is whether a fact purge tombstone at the incoming row's visibility names the claim's current hash under the
+store's validated fingerprint context, subject `*` or the page ("The fact purge ledger"). A NUL character or a row number outside `integer` refuses with
 `invalid_argument`. No incoming rows answer `[]` without a read.
 
 ## The fact purge ledger
@@ -1180,8 +1205,7 @@ with the preimage it read, which the Rust `createVersion` serves (the store vers
 `insertTakePurge` is the one writer of the ledger, in two forms. `insertTakePurge({ sourceId, subject, claimHash,
 requestId })` stores a tombstone and answers true, or false when the key exists (`ON CONFLICT DO NOTHING`; the stored
 row keeps its columns). `insertTakePurge({ sourceId, subject, pageId, requestId })` stores one tombstone under `subject`
-for the fingerprint of each distinct take claim of the page (`INSERT ... SELECT DISTINCT gbrain_fact_fingerprint(claim)
-FROM takes WHERE page_id = $3`) and answers true when any was new; a page with no takes, an unknown page or a negative
+for the current validated-context hash of each distinct take claim of the page and answers true when any was new; a page with no takes, an unknown page or a negative
 id stores nothing and answers false. A `requestId` that is not a UUID or a NUL character refuses with
 `invalid_argument`; a missing source refuses as the foreign key does. `purge_fact` (claim form), the page purge's
 `tombstonePage` (`persistence/page-purge.ts`, page form) and the belief purge mirror's restore replay
@@ -1196,7 +1220,7 @@ names, under any subject).
 
 The guard (`refuse_purged_take`, the `takes_refuse_purged` trigger's `gbrain_refuse_purged_take`): the page the row's
 `page_id` names gives the source and the subject; a tombstone of that source under subject `*` or the page's slug
-that names the claim's fingerprint refuses with `purged_content` (`purged_content: this take claim was purged from this
+that names the claim's current hash under the validated fingerprint context refuses with `purged_content` (`purged_content: this take claim was purged from this
 source and cannot be saved again`). A missing page, or a null page id or claim, refuses nothing. The trigger runs
 `BEFORE INSERT`, so `addTakesBatch` checks every proposed row, an unchanged upsert row too, before its NOT NULL, CHECK
 and conflict checks; `supersedeTake` checks the new row. `updateTake` sets no claim and page id and is not checked.
@@ -1216,7 +1240,7 @@ Thirty members, the statements `facts/conversation-publication.ts`, `relink-publ
 | --- | --- |
 | `readNewestConversationFactId`, `maxConversationRowNum`, `countActiveConversationFacts`, `countPageConversationFacts`, `countConversationWindowFacts`, `countConversationFactsOutsideWindows`, `listHeldFactSlots`, `readConversationSlotValueHash` | The page's fact rows by (source, `source_markdown_slug`). A window key is `source_window->>'start'`, `'end'` and `'hash'` joined by `:`; a missing part or a window that is not an object gives no key, so the SQL's three-valued `IN` holds (an unanchored row is outside no list of keys and inside none). `valid_from` crosses as ISO text; the TypeScript side makes it a `Date`. |
 | `stampConversationSourceWindows`, `moveConversationSourceWindows` | `source_window` is a fact record field, stored as JSON in key order (`jsonb_order`); a record with no window omits the field, so earlier records stay byte-identical. A move reads every row's key before it writes any row, as one `UPDATE ... FROM (VALUES ...)` does, so a chain of moves applies at once. |
-| `narrowConversationExpiredCopies(sourceId, slug, facts)` | One store write (#10443). Sets to `private` each of the page's expired rows whose `source` starts with `cli:extract-conversation-facts`, whose visibility is wider, and whose claim fingerprint (`gbrain_fact_fingerprint`, so case and spacing fold) is one of `facts`', so history never shows a claim wider than the active row that replaced it. An active row, a row of another source and a row of another page stay as they are; a repeat changes nothing. |
+| `narrowConversationExpiredCopies(sourceId, slug, facts)` | One store write (#10443). Sets to `private` each of the page's rows, active or expired, whose `source` starts with `cli:extract-conversation-facts`, whose visibility is wider, and whose current hash under the validated fingerprint context is one of `facts`', so history never shows a claim wider than the active row that replaced it. This includes an active copy that a windowed publication kept, as the SQL does (it has no expired-only test). A row of another source and a row of another page stay as they are; a repeat changes nothing. |
 | `deleteConversationOutcomeRows`, `clearConversationPageFacts` | One store write. The clear runs the SQL's three steps in order with one `now` (#10443): unslot the expired rows, delete the page's audit rows (a window clear leaves them), expire every active row that is not an audit row. Each step picks its rows before it writes; an expired row keeps its row, so the open loops and `superseded_by` links that name it still resolve. It returns the sum of the deleted audit and expired counts. |
 | `listPurgeTombstoneMatches` | The fact purge ledger (`purge_hash_under`), with the unbacked-entity rule: an entity with no `/` that names no live page matches a tombstone under any subject. An outcome marker from no source or an audit source is excluded, as the SQL's `NOT (NULL AND true)` is. |
 | `findSpentConversationRequest`, `listConversationBatchRequests`, `readStoredConversationEntry`, `readPrincipalCounters` | The write journal records the store keeps under `keys::REQUEST` and the principal counters (`persistence::read_counter`). Batch requests sort by sequence, and a compacted request is left out. |
@@ -1224,7 +1248,7 @@ Thirty members, the statements `facts/conversation-publication.ts`, `relink-publ
 | `countConversationPagesToExtract`, `listMergedEntityAliases`, `listEntityHintPages` | The source's live pages by type, the slug alias records, and hint pages with `retired` and `folder_restricted`. |
 | `findSameClaimFenceRow`, `findOntologyTwin`, `readRelinkSource`, `readReextractOutcomeRow` | Fence rows (`row_num`), the twin with the same (dimension, `value_hash`) preferring an active row, the source record, and the newest active terminal outcome row with the live page's content hash. |
 | `listUnbackedConversationRows`, `listUnlinkedConversationRows`, `listClearedRelinkedFacts`, `countEmbeddedFactsAmong` | Derived rows by page slug in byte order then id; the page's expired conversation rows newest first with a `carried` flag for a relinked row whose entity page is live; distinct ids that carry an embedding. |
-| `lockPageById`, `factRelinkAttemptsTableExists` | No store call. A store write runs alone, so there is no row lock to take; the store always keeps the relink attempts records, so the table exists. |
+| `lockPageById` | Refuses an id that is not an integer, then reads the page by id in one store write (`Store::lock_page_by_id`); a missing page changes nothing. A store write runs alone, so there is no row lock to take. |
 
 Two parity cases stop on Rust because their fixtures write through `executeRaw` (a compacted request; a restricted
 folder), not because a member refuses.
@@ -1375,7 +1399,7 @@ statement is pinned byte for byte by `test/facts-purge-sites-sql-pin.test.ts`.
 | `countPagePurgeTombstones` | How many tombstones the page purge left for the slug. Reads page_purges. |
 | `readDeletePageRequest` | The newest delete_page request of the source with this request id, null for none. Reads persistence_requests. |
 | `listPurgeEffects` | The request's effects in kind order, each with whether any target is parked. Reads persistence_effects. |
-| `countPurgeFingerprintResidue` | The facts and takes that still carry the purged claim's fingerprint under the subject (`*` for any), outcome markers apart. Reads facts and takes. |
+| `countPurgeFingerprintResidue` | The facts and takes that still carry the purged claim's current hash under the validated fingerprint context and subject (`*` for any), outcome markers apart. Reads facts and takes. |
 
 What the store would need to hold to answer them, by family:
 
@@ -1389,7 +1413,7 @@ What the store would need to hold to answer them, by family:
   (`source_path`, `source_uri`). These reads end at the sync preparation deadline when called on the planning view.
 - Purge receipt (`listSegmentedPageBodies` to `countPurgeFingerprintResidue`): segmented page and version bodies,
   `page_segment_derivations`, `belief_events`, fact contexts and embeddings, `takes`, chunk text, timeline entries,
-  the `query_cache` table, and `gbrain_fact_fingerprint` for the residue probe. `vacuumPurgedTables` has no data
+  the `query_cache` table, and the validated fingerprint context for the residue probe. `vacuumPurgedTables` has no data
   to read: a store with nothing to vacuum answers it as a no-op.
 
 ### Held moves (`facts/held_moves.rs`, family `facts_held`)
@@ -1487,10 +1511,10 @@ Served on Rust: `listClaimConflictPairs`, `countClaimConflictPairs`, `listUnarch
 - `expireFactsOfGonePages` expires, in one write, the facts filed on a gone page (an ontology observation is not
   filed there), the conversation slots filed on it (the row gives up its dimension, value and slot), the facts extracted
   from it and filed on none, and the facts about it that no other page row holds. The first rule that matches a row
-  decides it, and a pair with no partner (the lists differ in length) matches nothing. Callers reach it inside a
-  `transaction`, which the Rust engine does not serve yet, so a purge or a page delete still stops at `transaction`; the
-  parity case calls the member directly.
-- `lockAgentWritebackSetting` takes no lock: the store has one writer. It is reached only inside a `transaction` too.
+  decides it, and a pair with no partner (the lists differ in length) matches nothing. Callers
+  (`facts/gone-page-facts.ts`) reach it inside a `transaction`; the parity case calls the member directly.
+- `lockAgentWritebackSetting` takes no lock: the store has one writer. It refuses an empty or blank key ("the setting
+  key is a non-empty string"). It is reached only inside a `transaction` too.
 - A NUL byte in a text argument is `invalid_argument`. A text comparison is a byte comparison.
 
 ## Fact purge plan, transaction and segment-storage statements (`engine-sql/facts-purge.ts`, Rust engine lane 4 item 4.2)
