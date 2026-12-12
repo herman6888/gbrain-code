@@ -22,21 +22,22 @@ import { writerStamp } from './writer-versions.ts';
 import { intentCarriesContent, intentCarriesPurgedContent, PURGE_PRESENCE_COLUMNS } from './purged-intent.ts';
 import { hostname } from 'node:os';
 import { claimOwner, claimOwnerKind, claimPhaseStamp, startClaimPhase } from './claim-phase.ts';
-import { CONSUMER_LIVE_MS, consumerIdentity, RESIDENT_CONSUMER_KINDS } from './consumer-heartbeat.ts';
+import { CONSUMER_LAPSED_MS, CONSUMER_LIVE_MS, consumerIdentity, RESIDENT_CONSUMER_KINDS } from './consumer-heartbeat.ts';
 import { classifyHolderLiveness, syncLockId } from '../db-lock.ts';
 import { publicFailureDetail } from './publication-failure.ts';
 import { ownerWidened } from '../search/private-visibility.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { ACTIVE_REFRESH_STATES_SQL, refreshFenceClear, RELEASED_DEFERRED } from './worktree-refresh-schema.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
-import { assertMutationProtocol, assertSharedSkillPersistence, declareDurablePersistence, declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
+import { assertMutationProtocol, assertSharedSkillPersistence, canonicalSkillOperation, declareDurablePersistence, declarePersistenceProtocol, isPersistenceDeclaration, isSkillGitOperation, PERSISTENCE_PROTOCOL_PREDICATE, SKILL_BUNDLE_GIT_CAPABILITY } from './protocol.ts';
 import { assertGraduationAdmission } from './graduation-custody.ts';
 import { schemaAdmissionRefusal } from './schema-admission.ts';
 import { CAPACITY_VERIFY } from './capacity-verify.ts';
 import { readManagedMode } from './managed-mode.ts';
 import { hostIdFor } from './identity.ts';
 import { MANAGED_SYNC_PASS_OP } from './sync-pass-row.ts';
-import { BACKOFF_ELAPSED } from './transient-retry.ts';
+import { BACKOFF_ELAPSED, transientDatabaseFailure } from './transient-retry.ts';
+import { publicationDeadlinePassed } from './publication-deadline.ts';
 import { segmentWriteScope } from '../page-body/ingest.ts';
 import { sameAttestedActor } from '../access/member-facts.ts';
 import {
@@ -637,6 +638,10 @@ async function assertWorktreeAdmission(tx: BrainEngine, input: WriteAdmission, r
   if (!state?.bound || input.ownerEpoch != null && worktree && worktree.owner_epoch !== String(input.ownerEpoch)) throw opError('source_changed', 'The source binding changed during admission.',
     `Source ${input.sourceId}'s worktree binding changed (a claim, transfer or lifecycle change) while this write was being admitted, so nothing was accepted. Check the owner with the command in fix, then submit the write again; reusing the same request_id is safe because nothing was recorded.`,
     { fix: ownerStatusFix(input.sourceId) });
+  if (input.targetKind === 'skill_bundle' && isSkillGitOperation(input.operation) && input.worktreeId
+    && !(replayable && input.requestId && await getWriteRequest(tx, input.principal, input.requestId))) {
+    await assertSkillBundleGitConsumers(tx, input.worktreeId, input.sourceId);
+  }
   return deferTo;
 }
 
@@ -644,6 +649,19 @@ async function assertWorktreeAdmission(tx: BrainEngine, input: WriteAdmission, r
 export const REFRESH_BARRIER_CAPABILITY = 'refresh_barrier_1';
 /** GST-1582: a consumer that claims a write held for an import (`deferred_import_from`); an older one would stall on it. */
 export const IMPORT_HOLD_CAPABILITY = 'refresh_barrier_import_1';
+export { SKILL_BUNDLE_GIT_CAPABILITY, isSkillGitOperation, canonicalSkillOperation };
+export async function assertSkillBundleGitConsumers(tx: SqlEngine, worktreeId: string, sourceId: string): Promise<void> {
+  const [incapable] = await tx.executeRaw<{ incapable: boolean }>(`SELECT
+    EXISTS (SELECT 1 FROM persistence_consumers c JOIN persistence_worktrees w ON w.owner_host_id=c.host_id
+      WHERE w.id=$1::uuid AND c.renewed_at>now()-($2::integer*interval '1 millisecond')
+        AND NOT COALESCE($3=ANY(c.capabilities),false)) AS incapable`,
+  [worktreeId, CONSUMER_LAPSED_MS, SKILL_BUNDLE_GIT_CAPABILITY]);
+  if (incapable?.incapable) {
+    throw opError('writer_not_quiesced', 'An active persistence consumer does not support skill-bundle Git durability.',
+      'Upgrade or stop older gbrain consumers on the canonical owner host, then retry this shared-skill write with a new request_id.',
+      { fix: ownerStatusFix(sourceId) });
+  }
+}
 /** A single page write whose caller opted in may wait behind a refresh; jobs (managed sync included), grouped batches and skill bundles keep the refusal. */
 function deferrable(input: WriteAdmission): boolean {
   return input.deferrable === true && (input.targetKind ?? 'page') === 'page' && input.operation !== 'submit_job' && publicationGroupKey({ operation: input.operation, intent: input.intent }) === null;
@@ -1006,6 +1024,88 @@ export async function prepareRecoveries(engine: BrainEngine, members: { row: Wri
   });
 }
 
+const RECOVERY_CLEAR_MAX_ATTEMPTS = 4;
+const RECOVERY_CLEAR_RETRY_DELAYS_MS = [50, 100, 200];
+const RECOVERY_CLEAR_ATTEMPT_TIMEOUT_MS = 15_000;
+const RECOVERY_CLEAR_TOTAL_TIMEOUT_MS = 30_000;
+
+let recoveryClearTimingForTest: { attemptTimeoutMs: number; totalTimeoutMs: number; retryDelaysMs?: readonly number[] } | undefined;
+
+/** Test seam: override fresh recovery-clear attempt/total deadlines without waiting seconds. */
+export function _setRecoveryClearTimingForTest(
+  timing: { attemptTimeoutMs: number; totalTimeoutMs: number; retryDelaysMs?: readonly number[] } | undefined,
+): void {
+  recoveryClearTimingForTest = timing;
+}
+
+function isRecoveryClearTimeout(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'recovery_clear_timeout';
+}
+
+/** Retries recovery cleanup on transient DB contention (55P03/40P01/40001) or post-commit deadline abort while bounding fresh transaction acquisition and execution. */
+async function runRecoveryClearTransaction<T>(
+  engine: BrainEngine,
+  transaction: <R>(fn: (tx: BrainEngine) => Promise<R>) => Promise<R>,
+  fn: (tx: BrainEngine) => Promise<T>,
+): Promise<T> {
+  const attemptCapMs = recoveryClearTimingForTest?.attemptTimeoutMs ?? RECOVERY_CLEAR_ATTEMPT_TIMEOUT_MS;
+  const totalBudgetMs = recoveryClearTimingForTest?.totalTimeoutMs ?? RECOVERY_CLEAR_TOTAL_TIMEOUT_MS;
+  const retryDelays = recoveryClearTimingForTest?.retryDelaysMs ?? RECOVERY_CLEAR_RETRY_DELAYS_MS;
+  const startedAt = Date.now();
+  const freshTx = async <R>(work: (tx: BrainEngine) => Promise<R>): Promise<R> => {
+    const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+    if (remainingMs <= 0) {
+      throw Object.assign(new Error(`recovery clear budget exhausted after ${totalBudgetMs}ms`), {
+        name: 'AbortError',
+        code: 'recovery_clear_timeout',
+      });
+    }
+    const timeoutMs = Math.min(attemptCapMs, remainingMs);
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort(
+        Object.assign(new Error(`recovery clear transaction timed out after ${timeoutMs}ms`), {
+          name: 'AbortError',
+          code: 'recovery_clear_timeout',
+        }),
+      );
+    }, timeoutMs);
+    let body: Promise<unknown> = Promise.resolve();
+    try {
+      return await engine.transaction(
+        tx => {
+          const run = work(tx);
+          body = run;
+          return run;
+        },
+        { signal: controller.signal },
+      );
+    } catch (error) {
+      await body.then(() => undefined, () => undefined);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  let runner = transaction;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await runner(fn);
+    } catch (error) {
+      const deadlineAbort = runner !== freshTx && publicationDeadlinePassed();
+      const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+      const retryable = transientDatabaseFailure(error) || deadlineAbort || (isRecoveryClearTimeout(error) && remainingMs > 0);
+      if (attempt + 1 >= RECOVERY_CLEAR_MAX_ATTEMPTS || !retryable || remainingMs <= 0) throw error;
+      runner = freshTx;
+      const delayMs = Math.min(
+        retryDelays[attempt] ?? retryDelays[retryDelays.length - 1] ?? 0,
+        remainingMs,
+      );
+      if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 /** Clears the resolved recovery records of a committed group in one transaction; a record that changed is cleared on its own. */
 export async function clearResolvedRecoveries(engine: BrainEngine, rows: WriteRequest[],
   transaction: <T>(fn: (tx: BrainEngine) => Promise<T>) => Promise<T> = fn => engine.transaction(fn)): Promise<void> {
@@ -1013,7 +1113,7 @@ export async function clearResolvedRecoveries(engine: BrainEngine, rows: WriteRe
   if (resolved.length < 2) { for (const row of resolved) await clearResolvedRecovery(engine, row.id, row, transaction); return; }
   for (const row of resolved) for (const file of recoveryFiles(row.recovery!)) assertRecoveryStagingAbsent(file);
   const worktree = resolved[0]!.worktree_id;
-  const cleared = new Set((await transaction(async tx => {
+  const cleared = new Set((await runRecoveryClearTransaction(engine, transaction, async tx => {
     await declareDurablePersistence(tx);
     const keys = ['brain', ...(worktree ? [`worktree:${worktree}`] : [])];
     await lockCounters(tx, keys);
@@ -1117,7 +1217,7 @@ export async function clearResolvedRecovery(engine: BrainEngine, id: string, kno
   const row = known ?? await getWriteRequestById(engine, id);
   if (!row?.recovery || !isTerminal(row)) return;
   if (known) for (const file of recoveryFiles(row.recovery)) assertRecoveryStagingAbsent(file);
-  await transaction(async tx => {
+  await runRecoveryClearTransaction(engine, transaction, async tx => {
     const keys = ['brain', ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])];
     if (known) {
       // The settings, the counter lock and the clear of the exact known record are sent together.

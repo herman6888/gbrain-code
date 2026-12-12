@@ -108,7 +108,7 @@ const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_REMOTE_CLIENT_ID', 'GBRAIN_REMOTE_CLIENT_SECRET', 'GBRAIN_REMOTE_ISSUER_URL', 'GBRAIN_REMOTE_MCP_URL', 'GBRAIN_REMOTE_TOKEN', 'GBRAIN_REMOTE_TOKEN_ENV',
   'GBRAIN_THIN_CLIENT_NAME', 'GBRAIN_TAILSCALE_LOGIN_TIMEOUT_MS', 'GBRAIN_ADMIN_BOOTSTRAP_TOKEN',
   'GBRAIN_OPENCLAW_GATEWAY_URL', 'GBRAIN_OPENCLAW_GATEWAY_TOKEN',
-  'GBRAIN_PG_ALLOW_MD5_AUTH',
+  'GBRAIN_PG_ALLOW_MD5_AUTH', 'GBRAIN_FACTS_NON_NAME_TOKENS',
   // Opt-in usage telemetry: only the telemetry client reads these, after a command ends; no read's answer depends on them.
   'GBRAIN_TELEMETRY', 'GBRAIN_TELEMETRY_KEY', 'GBRAIN_TELEMETRY_SOURCE', 'GBRAIN_TELEMETRY_URL', 'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY',
   // Rust engine addon path: only the addon loader reads it, and no read path calls the loader yet.
@@ -142,6 +142,8 @@ const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_CALLER_CWD', 'GBRAIN_LAUNCHER_ROOT',
   // Cross-process shared capacity-snapshot disk cache TTL (#11380): read on write/sync/status/metrics capacity paths, never on warm socket reads.
   'GBRAIN_CAPACITY_SHARED_TTL_MS',
+  // Bounded PGLite lock retry window for post-session transcripts archive run against an exiting stdio serve (GST-6295); never alters a socket read.
+  'GBRAIN_SERVE_TEARDOWN_WAIT_MS',
 ]);
 
 describe('identity', () => {
