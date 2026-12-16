@@ -352,7 +352,7 @@ import { v348 } from './v348-backfill-needs-rederive-source-id.ts';
 import { v349 } from './v349-index-unfinished-persistence-effects.ts';
 import { v350 } from './v350-scope-page-withdrawal-guards.ts';
 import { v351 } from './v351-conversation-publication-clock.ts';
-import { v352 } from './v352-cjk-bigram-fts.ts';
+import { v352 } from './v352-facts-keyword-leaf.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
