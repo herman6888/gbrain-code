@@ -4011,6 +4011,76 @@ DO $rls$ BEGIN
 END $rls$;
 
 -- Last statement: pg_temp ends every gbrain function's pinned search_path (#7632), after any CREATE OR REPLACE above reset it.
+-- BEGIN GENERATED from src/core/episodes/schema.ts (EPISODE_SCHEMA_SQL). Edit that file, then run: bun run build:schema
+CREATE TABLE IF NOT EXISTS episode_source_cleanup_claims (
+  source_incarnation UUID PRIMARY KEY REFERENCES sources(incarnation) ON DELETE CASCADE,
+  claim_id           UUID NOT NULL,
+  source_id          TEXT NOT NULL,
+  operation          TEXT NOT NULL CHECK (operation IN ('remove', 'purge', 'expired_purge')),
+  holder             TEXT NOT NULL,
+  claimed_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at         TIMESTAMPTZ NOT NULL,
+  CHECK (expires_at > claimed_at)
+);
+CREATE INDEX IF NOT EXISTS episode_source_cleanup_claims_expires_idx
+  ON episode_source_cleanup_claims (expires_at);
+REVOKE ALL ON episode_source_cleanup_claims FROM PUBLIC;
+DO $rls$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('episode_source_cleanup_claims') AND NOT c.relrowsecurity) THEN
+    ALTER TABLE episode_source_cleanup_claims ENABLE ROW LEVEL SECURITY;
+  END IF;
+END $rls$;
+
+CREATE TABLE IF NOT EXISTS episode_enrollments (
+  source_incarnation UUID PRIMARY KEY REFERENCES sources(incarnation) ON DELETE RESTRICT,
+  epoch TEXT NOT NULL UNIQUE,
+  project TEXT NOT NULL,
+  tenant TEXT NOT NULL,
+  room TEXT NOT NULL,
+  policy_hash TEXT NOT NULL,
+  revision BIGINT NOT NULL DEFAULT 0,
+  removal_epoch BIGINT NOT NULL DEFAULT 0,
+  mode TEXT NOT NULL DEFAULT 'enabled' CHECK (mode IN ('enabled','disabled','revoked')),
+  state JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE TABLE IF NOT EXISTS episode_replay_seals (
+  epoch TEXT NOT NULL REFERENCES episode_enrollments(epoch) ON DELETE CASCADE,
+  locator BYTEA NOT NULL,
+  PRIMARY KEY (epoch, locator)
+);
+CREATE TABLE IF NOT EXISTS episode_evidence (
+  epoch TEXT NOT NULL REFERENCES episode_enrollments(epoch) ON DELETE CASCADE,
+  event_id TEXT NOT NULL,
+  variant_hash TEXT NOT NULL,
+  revision BIGINT NOT NULL,
+  data JSONB NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (epoch, event_id, variant_hash)
+);
+CREATE INDEX IF NOT EXISTS episode_evidence_snapshot ON episode_evidence(epoch, revision);
+CREATE INDEX IF NOT EXISTS episode_evidence_expiry ON episode_evidence(epoch, expires_at);
+CREATE INDEX IF NOT EXISTS episode_evidence_run ON episode_evidence(epoch, (data->>'run_id'));
+CREATE INDEX IF NOT EXISTS episode_evidence_parent ON episode_evidence(epoch, (data->>'parent_run_id'));
+CREATE INDEX IF NOT EXISTS episode_evidence_test ON episode_evidence(epoch, (data->>'test_id'), (data->>'error_code'));
+CREATE INDEX IF NOT EXISTS episode_evidence_tool ON episode_evidence(epoch, (data->>'tool'), (data->>'status'));
+CREATE INDEX IF NOT EXISTS episode_evidence_skill ON episode_evidence(epoch, (data->>'skill_id'), (data->>'revision'));
+REVOKE ALL ON episode_enrollments FROM PUBLIC;
+REVOKE ALL ON episode_replay_seals FROM PUBLIC;
+REVOKE ALL ON episode_evidence FROM PUBLIC;
+DO $rls$
+DECLARE target TEXT;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+    FOREACH target IN ARRAY ARRAY['episode_enrollments','episode_replay_seals','episode_evidence'] LOOP
+      IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass(quote_ident(target)) AND NOT c.relrowsecurity) THEN
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', target);
+      END IF;
+    END LOOP;
+  END IF;
+END $rls$;
+-- END GENERATED from src/core/episodes/schema.ts (EPISODE_SCHEMA_SQL)
+
 -- BEGIN GENERATED from src/core/function-search-path.ts (FUNCTION_SEARCH_PATH_HARDENING_SQL). Edit that file, then run: bun run build:schema
 DO $harden$
 DECLARE f RECORD;
@@ -4018,7 +4088,7 @@ BEGIN
   FOR f IN SELECT p.oid::regprocedure AS sig, substr(c.setting, 13) AS path
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace CROSS JOIN LATERAL unnest(p.proconfig) AS c(setting)
     WHERE n.nspname = 'public' AND p.prokind = 'f' AND c.setting IN ('search_path=pg_catalog, public', 'search_path=pg_catalog')
-      AND p.proname IN ('auto_enable_rls', 'bump_page_generation_clock_fn', 'bump_page_generation_fn', 'enforce_minion_queue_protocol', 'gbrain_access_derive_page_readers', 'gbrain_access_folder_rules', 'gbrain_access_lineage_rules', 'gbrain_access_mark_restricted', 'gbrain_access_norm_readers', 'gbrain_access_origin_closed_for', 'gbrain_access_origin_hidden_for', 'gbrain_access_origin_labelled_for', 'gbrain_access_origin_restricted', 'gbrain_access_pending_covers', 'gbrain_access_readers', 'gbrain_access_refresh_serves', 'gbrain_access_refresh_serves_trigger', 'gbrain_access_stamp_folder_rules', 'gbrain_access_state_unreadable', 'gbrain_advance_page_revision', 'gbrain_advance_tag_revision', 'gbrain_bump_trust_generation', 'gbrain_clear_atom_page_state', 'gbrain_concept_inputs_private', 'gbrain_count_git_canonical_sources', 'gbrain_count_modifications', 'gbrain_forget_page_retrievals', 'gbrain_fts_input', 'gbrain_graduation_fence', 'gbrain_guard_content_author', 'gbrain_guard_deferred_request', 'gbrain_guard_effect_protocol', 'gbrain_guard_guest_records', 'gbrain_guard_inserted_facts', 'gbrain_guard_protocol_activation', 'gbrain_guard_request_protocol', 'gbrain_guard_skill_publication', 'gbrain_lease_shared_skill_delivery', 'gbrain_mark_derivation_scope_entry', 'gbrain_note_writer', 'gbrain_owner_only_held', 'gbrain_owner_only_hold', 'gbrain_owner_only_lineage', 'gbrain_owner_only_lineage_strict', 'gbrain_owner_only_mark_derived', 'gbrain_owner_only_marks_denied', 'gbrain_owner_only_read_mode', 'gbrain_owner_only_reads_complete', 'gbrain_owner_only_row_deleted', 'gbrain_owner_only_source_changed', 'gbrain_preserve_fact_withdrawal', 'gbrain_queue_page_projection', 'gbrain_refuse_purged_fact', 'gbrain_refuse_purged_page', 'gbrain_refuse_purged_take', 'gbrain_refuse_purging_derivation', 'gbrain_release_refresh_barrier', 'gbrain_require_managed_writer', 'gbrain_require_persistence_protocol', 'gbrain_snapshot_version_trust', 'gbrain_stamp_revision_attribution', 'gbrain_stamp_trust_tier', 'gbrain_stamp_version_attribution', 'gbrain_stamp_write_attribution', 'gbrain_try_jsonb', 'notify_minion_job_change', 'update_chunk_search_vector', 'update_page_search_vector')
+      AND p.proname IN ('auto_enable_rls', 'bump_page_generation_clock_fn', 'bump_page_generation_fn', 'enforce_minion_queue_protocol', 'gbrain_access_derive_page_readers', 'gbrain_access_folder_rules', 'gbrain_access_lineage_rules', 'gbrain_access_mark_restricted', 'gbrain_access_norm_readers', 'gbrain_access_origin_closed_for', 'gbrain_access_origin_hidden_for', 'gbrain_access_origin_labelled_for', 'gbrain_access_origin_restricted', 'gbrain_access_pending_covers', 'gbrain_access_readers', 'gbrain_access_refresh_serves', 'gbrain_access_refresh_serves_trigger', 'gbrain_access_stamp_folder_rules', 'gbrain_access_state_unreadable', 'gbrain_advance_page_revision', 'gbrain_advance_tag_revision', 'gbrain_bump_trust_generation', 'gbrain_chunk_fts_sync_chunk', 'gbrain_chunk_fts_sync_page_routing', 'gbrain_clear_atom_page_state', 'gbrain_concept_inputs_private', 'gbrain_count_git_canonical_sources', 'gbrain_count_modifications', 'gbrain_forget_page_retrievals', 'gbrain_fts_input', 'gbrain_graduation_fence', 'gbrain_guard_content_author', 'gbrain_guard_deferred_request', 'gbrain_guard_effect_protocol', 'gbrain_guard_guest_records', 'gbrain_guard_inserted_facts', 'gbrain_guard_protocol_activation', 'gbrain_guard_request_protocol', 'gbrain_guard_skill_publication', 'gbrain_lease_shared_skill_delivery', 'gbrain_mark_derivation_scope_entry', 'gbrain_note_writer', 'gbrain_owner_only_held', 'gbrain_owner_only_hold', 'gbrain_owner_only_lineage', 'gbrain_owner_only_lineage_strict', 'gbrain_owner_only_mark_derived', 'gbrain_owner_only_marks_denied', 'gbrain_owner_only_read_mode', 'gbrain_owner_only_reads_complete', 'gbrain_owner_only_row_deleted', 'gbrain_owner_only_source_changed', 'gbrain_preserve_fact_withdrawal', 'gbrain_queue_page_projection', 'gbrain_refuse_purged_fact', 'gbrain_refuse_purged_page', 'gbrain_refuse_purged_take', 'gbrain_refuse_purging_derivation', 'gbrain_release_refresh_barrier', 'gbrain_require_managed_writer', 'gbrain_require_persistence_protocol', 'gbrain_snapshot_version_trust', 'gbrain_stamp_revision_attribution', 'gbrain_stamp_trust_tier', 'gbrain_stamp_version_attribution', 'gbrain_stamp_write_attribution', 'gbrain_try_jsonb', 'notify_minion_job_change', 'update_chunk_search_vector', 'update_page_search_vector')
       AND pg_has_role(current_user, p.proowner, 'USAGE')
     ORDER BY 1
   LOOP

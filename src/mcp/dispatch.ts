@@ -66,6 +66,7 @@ import { maybeRefreshBackupStatusInProcess } from '../core/backup/coverage.ts';
 import { operationScopesAllowed } from '../core/scope.ts';
 import { enforceReadTrustFloor } from '../core/eligibility/registry.ts';
 import { invalidateHotMemoryForEngine } from '../core/facts/meta-hook.ts';
+import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withSearchConnectionBudget } from '../core/search/connection-budget.ts';
 import { isEngineDegraded } from '../core/degraded-marker.ts';
 import { admittedPendingReceipt, isWriteReceipt, publicWriteReceipt, type WriteReceipt } from '../core/persistence/types.ts';
@@ -75,7 +76,10 @@ import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanRe
 import { withRemoteCaller } from '../core/remote-caller.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
-import { budgetMcpRecallResult } from './recall-inline-budget.ts'; import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
+import { budgetMcpRecallResult } from './recall-inline-budget.ts';
+import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
+import { EPISODE_QUERY_OP_NAME, EPISODES_PUBLISH_GATE_KEY, episodesCallerEligible } from './publish-gates.ts';
+import { episodeRefusal } from './episode-admission.ts';
 
 // WP3: normalization + validation moved to validate-params.ts (direct unit
 // surface). Re-exported here so existing imports/tests keep working.
@@ -207,6 +211,7 @@ export interface DispatchOpts {
   guest?: GuestChannels;
   /** GBRA-498 (internal): the room this call declared, resolved by dispatchToolCall; never set by a transport. */
   roomDeclaration?: RoomDeclaration;
+  publishGates?: Record<string, boolean>;
   /** GBRA-498 (internal): the call named an attested actor, so its answer is never marked for a room. */
   roomAttested?: boolean;
   /** #6696 (A5): set by the trusted transport for the user's own agent calls; never from wire params. */
@@ -669,8 +674,8 @@ export function dispatchRenderContext(opts: DispatchOpts): RenderContext {
     isCallable: (opName: string, args?: Record<string, unknown>) => {
       const op = byName.get(opName);
       return !!op && isCallable(op, {
-        transport, surface, scopes: opts.auth?.scopes ?? [], publishGates: {}, allowedOps: opts.allowedOps, extraOps,
-      }) && (transport === 'cli' || (opAllowedForBoundClient(opts.auth, op) && [...Object.keys(args ?? {}), ...itemParamKeys(op, args ?? {})].every(key => paramCallable(op, key, surface)) && nestedHiddenParamKeys(op, args ?? {}, surface).every(path => nestedParamCallable(op, path, surface))));
+        transport, surface, scopes: opts.auth?.scopes ?? [], publishGates: opts.publishGates ?? {}, allowedOps: opts.allowedOps, extraOps,
+      }) && (transport === 'cli' || ((op.name !== EPISODE_QUERY_OP_NAME || episodesCallerEligible(opts.auth, { transport })) && opAllowedForBoundClient(opts.auth, op) && [...Object.keys(args ?? {}), ...itemParamKeys(op, args ?? {})].every(key => paramCallable(op, key, surface)) && nestedHiddenParamKeys(op, args ?? {}, surface).every(path => nestedParamCallable(op, path, surface))));
     },
     preapproved: () => false,
     ...(opts.auth?.clientId ? { principal: opts.auth.clientId } : {}),
@@ -842,7 +847,7 @@ function recordRerankDegradation(responseMeta: Record<string, unknown>, opts: Di
  * success and failure results alike. Never throws.
  */
 async function sessionSafetyNotices(engine: BrainEngine, opts: DispatchOpts, config: OperationContext['config']): Promise<Notice[]> {
-  const out: Notice[] = [];
+  const out: Notice[] = []; if (isReadOnlyEngine(engine)) return out;
   try {
     if (opts.transport === 'stdio' && opts.remote !== false) {
       const behavior = await takeLocalBehaviorNotice(engine, 'stdio', { cfg: config ?? null });
@@ -993,6 +998,7 @@ export function buildOperationContext(
     ...(opts.thinClient ? { thinClient: true } : {}), ...(opts.legacyBridgeCatalog ? { legacyBridgeCatalog: true } : {}),
     ...(opts.includeMeta !== undefined ? { includeMeta: opts.includeMeta } : {}),
     ...(opts.mcpCaller ? { mcpCaller: opts.mcpCaller } : {}),
+    ...(opts.roomDeclaration ? { roomDeclared: true } : {}),
     isCallable: (opName: string, args?: Record<string, unknown>) => (render ??= dispatchRenderContext(opts)).isCallable(opName, args),
     toolAccess: { connection: () => toolConnection(opts), ...(opts.isListed ? { isListed: opts.isListed } : {}), ...(opts.servedToClient ? { servedToClient: opts.servedToClient } : {}) },
     auth: opts.auth,
@@ -1027,7 +1033,7 @@ export async function dispatchToolCall(
   const roomRead = currentScopedGrant() ? { args: params, declaration: null } : readRoomDeclaration(opts.remote === false ? undefined : opts.room, params);
   params = roomRead.args;
   const roomDeclaration = opts.remote === false ? undefined : roomRead.declaration ?? undefined;
-  const op = operations.find(o => o.name === name);
+  const op = operations.find(o => o.name === name); if (params?.dry_run === true && op?.mutating === true) engine = (await import('../core/read-only-engine.ts')).createReadOnlyEngine(engine, 'mcp:dispatch:' + name + ':dry_run');
   if (op && (opts.transport === 'stdio' || opts.transport === 'http')) countOperation(op.name, opts.transport);
   const readOnly = op?.mutating === false;
   const { fullMeta, wantHotMemory } = resolveDispatchMetaMode(opts, params); params = stripResponseMetaParams(params);
@@ -1084,11 +1090,16 @@ export async function dispatchToolCall(
         if (dbFailure instanceof OperationError) throw dbFailure;
         return errorResult(dbFailure, opts, { op: name });
       }
+      if (name === EPISODE_QUERY_OP_NAME && (!opts.allowedOps || opts.allowedOps.has(name))) {
+        const refusal = await episodeRefusal(engine, opts, op, roomDeclaration != null || audience != null || audienceInArguments(params) || !!currentScopedGrant());
+        if (refusal) return errorResult(refusal, opts, { op: name });
+        scoped = { ...scoped, publishGates: { ...scoped.publishGates, [EPISODES_PUBLISH_GATE_KEY]: true } };
+      }
     } catch (thrown) {
       const e = identityLookupUnavailable(thrown) ?? thrown;
-      // GST-359: a call that names a person gets every failure here (a lock timeout reading its link included) in the
-      // envelope QM reads, never a thrown call; a coded refusal (access_identity_unavailable) is an error result, before
-      // anything is admitted; anything else keeps the caller's own error path.
+      if (name === EPISODE_QUERY_OP_NAME && (!opts.allowedOps || opts.allowedOps.has(name)) && !(e instanceof OperationError && (e.code === 'requester_scope_required' || e.code === 'requester_scope_unknown'))) {
+        return errorResult(await episodeRefusal(engine, opts), opts, { op: name });
+      }
       if (!(e instanceof OperationError) || !/^(on_behalf_of_|actor_|requester_scope_(required|unknown)$)/.test(String(e.code))) {
         if (actorNamed) return withStructuredError(errorResult(e, opts, { op: name }));
         if (e instanceof OperationError || (e as { code?: unknown } | null)?.code === 'GBRAIN_RECOVERED_RETRY') return errorResult(e, opts, { op: name });
@@ -1422,7 +1433,7 @@ async function dispatchResolvedCall(
     if (emptyRead(name, result)) await assertUnscopedReadReachesPages(name, safeParams, ctx);
     // Hot memory built before a write (forget, remember, …) is never served after it, on every transport;
     // #6696 (A4): the write's receipt carries the capacity notices (60 s snapshot, at most hourly per scope).
-    if (op.mutating) { invalidateHotMemoryForEngine(engine); notices.push(...await writeReceiptCapacityNotices(engine, ctx, { muted: mutedNoticeCodes(opts.auth?.clientId ?? (opts.transport === 'stdio' ? 'stdio' : undefined)), sharedCache: fileSharedCapacityCache })); }
+    if (op.mutating && !ctx.dryRun && !isReadOnlyEngine(engine)) { invalidateHotMemoryForEngine(engine); notices.push(...await writeReceiptCapacityNotices(engine, ctx, { muted: mutedNoticeCodes(opts.auth?.clientId ?? (opts.transport === 'stdio' ? 'stdio' : undefined)), sharedCache: fileSharedCapacityCache })); }
     // [E4] verb success metrics: budget drops + entity hit/miss when present.
     {
       const r = result as { dropped_count?: number; found?: boolean; status?: string } | null;
@@ -1475,7 +1486,7 @@ async function dispatchResolvedCall(
     const admitted = admitNotices(room ? [...notices, ...room.notices] : notices, opts);
     const assemble = (body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined) =>
       assembleToolResult({ name, result: budgeted, batchError, evidence, tail, opts, params: safeParams }, body, shown, stamped, meta, hook);
-    if (opts.transport === 'stdio') maybeRefreshBackupStatusInProcess(engine);
+    if (opts.transport === 'stdio' && !ctx.dryRun && !isReadOnlyEngine(engine)) maybeRefreshBackupStatusInProcess(engine);
     // v0.31 (eD3 + eE4): best-effort _meta.brain_hot_memory injection (absorbs errors).
     if (metaHook && !hookOut && !currentScopedGrant()) hookOut = await (earlyMeta ?? runMetaHook(metaHook, name, ctx));
     if (hookOut?.failure !== undefined) ctx.logger.warn(`[mcp] _meta hook failed for ${name}: ${hookOut.failure}; degrading to no hook keys`);
@@ -1493,7 +1504,7 @@ async function dispatchResolvedCall(
     // A transient failure of the member-identity lookup at submission is the retryable access_identity_unavailable.
     const e = identityLookupUnavailable(thrown) ?? thrown;
     logVerb(false);
-    if (op.mutating) invalidateHotMemoryForEngine(engine); // a failed write may have committed part of its work
+    if (op.mutating && !ctx.dryRun && !isReadOnlyEngine(engine)) invalidateHotMemoryForEngine(engine); // a failed write may have committed part of its work
     // Agent contract v1 (A1): every failure — OperationError, classified DB
     // access errors, uncaught throws — goes through the one total normaliser,
     // which redacts raw messages, keeps verbs on their frozen v1 codes, and

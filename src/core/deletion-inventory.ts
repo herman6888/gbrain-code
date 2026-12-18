@@ -31,9 +31,11 @@ export interface InventoryEntry {
   columns: readonly string[];
   /** For `probed_reported`: the columns the verification probes for the claim. */
   probe?: readonly string[];
+  /** True for Postgres-only tables absent from PGLite (e.g. chunk_fts). */
+  postgresOnly?: true;
 }
 
-type Row = [table: string, cls: InventoryClass, reason: string, columns: string, probe?: string];
+type Row = [table: string, cls: InventoryClass, reason: string, columns: string, probe?: string, postgresOnly?: true];
 const ROWS: readonly Row[] = [
   ['access_group_members', 'out_of_scope', 'no_memory_text', 'group_id member_id'],
   ['access_groups', 'out_of_scope', 'no_memory_text', 'id'],
@@ -58,6 +60,7 @@ const ROWS: readonly Row[] = [
   ['chat_usage_log', 'out_of_scope', 'no_memory_text', 'model provider phase'],
   ['chronicle_judge_reservations', 'out_of_scope', 'no_memory_text', 'source_id content_hash'],
   ['chronicle_page_state', 'out_of_scope', 'no_memory_text', 'source_id content_hash slug state reason trigger principal_kind principal_id event_slugs event_hashes campaign_id pricing_policy judge_input_hash judge_window_hash'],
+  ['chunk_fts', 'swept', 'chunks', 'source_id page_type slug chunk_source modality search_vector', undefined, true],
   ['code_edges_chunk', 'out_of_scope', 'no_memory_text', 'from_symbol_qualified to_symbol_qualified edge_type edge_metadata source_id'],
   ['code_edges_symbol', 'out_of_scope', 'no_memory_text', 'from_symbol_qualified to_symbol_qualified edge_type edge_metadata source_id'],
   ['code_traversal_cache', 'out_of_scope', 'no_memory_text', 'symbol_qualified source_id response_json'],
@@ -75,6 +78,10 @@ const ROWS: readonly Row[] = [
   ['decide_sweep_deferred', 'out_of_scope', 'no_memory_text', 'source_id slot reason'],
   ['decision_receipts', 'out_of_scope', 'probed_reported', 'decision_id source_id slot mode provider model_alias model_resolved question_kind state_hash question_hash answer_choice outcome subject_ref call_site lane policy_fingerprint calibration_ref error_reason run_meta', 'run_meta'],
   ['derivation_inputs', 'out_of_scope', 'text_free_ledger', 'derived_table derived_id input_table input_id source_id'],
+  ['episode_enrollments', 'out_of_scope', 'no_memory_text', 'epoch mode policy_hash project room state tenant'],
+  ['episode_evidence', 'out_of_scope', 'no_memory_text', 'data epoch event_id variant_hash'],
+  ['episode_replay_seals', 'out_of_scope', 'text_free_ledger', 'epoch locator'],
+  ['episode_source_cleanup_claims', 'out_of_scope', 'no_memory_text', 'holder operation source_id'],
   ['derived_generation_activations', 'out_of_scope', 'no_memory_text', 'id source_id kind owner_key input_pin item_set_hash state members'],
   ['derived_generation_attempts', 'out_of_scope', 'no_memory_text', 'hold_id source_id kind owner_key codes'],
   ['derived_generation_items', 'swept', 'generation_ledger', 'item_key identity_hash action preimage', 'preimage'],
@@ -232,8 +239,8 @@ const ROWS: readonly Row[] = [
   ['write_gate_receipts', 'out_of_scope', 'text_free_ledger', 'target_table target_id source_id content_hash tier verdict reason_families reasons request_id'],
 ];
 
-export const DELETION_INVENTORY: readonly InventoryEntry[] = ROWS.map(([table, cls, reason, columns, probe]) => ({
-  table, class: cls, reason, columns: columns.split(' '), ...(probe ? { probe: probe.split(' ') } : {}),
+export const DELETION_INVENTORY: readonly InventoryEntry[] = ROWS.map(([table, cls, reason, columns, probe, postgresOnly]) => ({
+  table, class: cls, reason, columns: columns.split(' '), ...(probe ? { probe: probe.split(' ') } : {}), ...(postgresOnly ? { postgresOnly: true as const } : {}),
 }));
 
 export const DELETION_INVENTORY_BY_TABLE: ReadonlyMap<string, InventoryEntry> = new Map(DELETION_INVENTORY.map(e => [e.table, e]));

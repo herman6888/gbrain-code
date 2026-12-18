@@ -43,7 +43,7 @@ export type CliThinClientMode = 'none' | 'refuse' | 'route-then-refuse';
 
 /** What handleCliOnly hands a command module: the dispatcher-owned pieces a moved body used to close over. */
 export interface CliDispatchContext {
-  connectEngine(opts?: { probeOnly?: boolean }): Promise<BrainEngine>;
+  connectEngine(opts?: { probeOnly?: boolean; readOnly?: boolean }): Promise<BrainEngine>;
   /** A4: finish startup (migrations, marker cleanup, config merge) on an observational command's engine once consent is granted. */
   completeStartup?(engine: BrainEngine): Promise<void>;
   /** Read-only DB-plane config hydration before consent (no migrations; skipped for mounted brains). */
@@ -317,6 +317,7 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   { name: 'pricing', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/pricing.ts') },
   { name: 'policy', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/policy.ts') },
   { name: 'ledger', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/ledger.ts') },
+  { name: 'episodes', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, json: 'document', skipStartupHooks: true, load: () => import('./commands/episodes.ts') },
   { name: 'migrate', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/migrate.ts') },
   { name: 'retrieval-upgrade', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/retrieval-upgrade.ts') },
   // selfHelp: #3686 (the #578 residue): eval / storage / reindex each ship real usage — eval's

@@ -36,10 +36,15 @@ import {
   DEFAULT_MAX_POINTERS,
   type ReflexPointer,
 } from './retrieval-reflex.ts';
-import { volunteerContext, type VolunteeredPage } from './volunteer.ts';
+import {
+  candidatesByNorm,
+  gateVolunteeredPointers,
+  VOLUNTEER_MAX_PAGES_CAP,
+  type VolunteeredPage,
+} from './volunteer.ts';
 import { getBrainHotMemoryMeta, type HotMemoryLane } from '../facts/meta-hook.ts';
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
-import type { ArmStatus, RawFactRef } from './delta-cursor.ts';
+import { toMicroIso, type ArmStatus, type RawFactRef } from './delta-cursor.ts';
 import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread } from '../verbs/entity-card.ts';
 import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { PINNED_QUESTION_MARKER, QUESTION_PAGE_TYPE } from '../questions/identity.ts';
@@ -384,27 +389,30 @@ export async function assembleTurnContext(
   // [G11], and serializing an independent DB read wastes it. Each arm keeps
   // its own try/catch degradation (an error empties that arm, never the block).
 
-  // Arm A: reflex pointers → volunteered pages.
+  // Arm A: reflex pointers → volunteered pages (one shared resolve pass, #10681/#12266).
   const pointersVolunteerArm = (async (): Promise<{
     pointers: ReflexPointer[];
     volunteered: VolunteeredPage[];
   }> => {
-    // 1. Reflex pointers — window candidate extraction + precision-biased
-    //    resolution, slug-only suppression (the windowed contract, codex D7).
+    // 1. Single reflex resolution with the wide volunteer pool cap; slice the
+    //    top DEFAULT_MAX_POINTERS for section 1 and gate the remainder for section 2.
     let pointers: ReflexPointer[] = [];
+    let volunteered: VolunteeredPage[] = [];
+    let candidates: ReturnType<typeof extractCandidatesFromWindow> = [];
+    let block: Awaited<ReturnType<typeof resolveEntitiesToPointers>> = null;
     try {
-      const candidates = extractCandidatesFromWindow(window);
+      candidates = extractCandidatesFromWindow(window);
       if (candidates.length) {
-        const block = await resolveEntitiesToPointers(engine, opts.sourceId, candidates, {
+        block = await resolveEntitiesToPointers(engine, opts.sourceId, candidates, {
           priorContextText: opts.priorContextText,
           suppression: 'slug-only',
-          maxPointers: DEFAULT_MAX_POINTERS,
+          maxPointers: Math.max(DEFAULT_MAX_POINTERS, VOLUNTEER_MAX_PAGES_CAP * 2),
           lexicalArms: opts.lexicalArms,
           excludePrivate: true,
           eligibility: policy,
           onWithheld,
         });
-        pointers = block?.pointers ?? [];
+        pointers = block?.pointers.slice(0, DEFAULT_MAX_POINTERS) ?? [];
       }
     } catch {
       pointers = [];
@@ -412,21 +420,13 @@ export async function assembleTurnContext(
 
     // 2. Volunteered pages (≤3), excluding slugs already surfaced as pointers
     //    this turn; priorContextText suppression handles earlier turns.
-    let volunteered: VolunteeredPage[] = [];
     try {
-      if (window.length) {
+      if (block && window.length) {
         const excludeSlugs = new Set(pointers.map((p) => p.slug));
-        volunteered = await volunteerContext(engine, window, {
-          sourceIds: [opts.sourceId],
-          priorContext: opts.priorContextText,
-          excludeSlugs,
+        volunteered = gateVolunteeredPointers(block, candidatesByNorm(candidates), {
           maxPages: MAX_VOLUNTEERED_PAGES,
-          // v0.46.15+ lexical-arms kill switch rides the same threading as the
-          // pointer arm above (ResolvePointersOpts.lexicalArms).
-          lexicalArms: opts.lexicalArms,
-          excludePrivate: true,
-          eligibility: policy,
-          onWithheld,
+          excludeSlugs,
+          windowSize: window.length,
         });
       }
     } catch {
@@ -985,6 +985,7 @@ async function assembleDelta(
     typeof opts.deadlineMs === 'number' && opts.deadlineMs > 0 ? Date.now() + opts.deadlineMs : null;
   const pastDeadline = () => deadlineAt !== null && Date.now() >= deadlineAt;
 
+  const sources = opts.sources && opts.sources.length > 1 ? [...opts.sources] : null;
   const build = (async () => {
     if (since) {
       try {
@@ -997,7 +998,7 @@ async function assembleDelta(
           ...(opts.sinceSlug !== undefined
             ? { updatedAfterKeyset: { updatedAt: since, slug: opts.sinceSlug } }
             : { updated_after: since }),
-          sourceId: opts.sourceId,
+          ...(sources ? { sourceIds: sources } : { sourceId: opts.sourceId }),
           // Match the facts + entity-card arms: delta is world-only unless a
           // trusted local caller explicitly sets includePrivate.  Without
           // this engine-level filter, a default/remote delta exposed private
@@ -1006,28 +1007,61 @@ async function assembleDelta(
           limit: DELTA_PAGE_FETCH_LIMIT + 1,
           sort: 'updated_asc',
         });
-        const window = pages.slice(0, DELTA_PAGE_FETCH_LIMIT);
+        const pageUpdatedIso = (p: (typeof pages)[number]) =>
+          p.updated_at_iso ?? (p.updated_at instanceof Date ? p.updated_at.toISOString() : String(p.updated_at));
+        let window = pages.slice(0, DELTA_PAGE_FETCH_LIMIT);
+        let overflow = pages.length > DELTA_PAGE_FETCH_LIMIT;
+        // #12126: on a multi-source federated delta, never split an identical
+        // (updated_at, slug) tie across the page boundary, or advancing the
+        // v1 (updated_at, slug) cursor would skip the undelivered peer row.
+        if (sources && overflow) {
+          const bound = pages[DELTA_PAGE_FETCH_LIMIT]!;
+          const boundTs = toMicroIso(pageUpdatedIso(bound));
+          let cut = window.length;
+          while (cut > 0 && window[cut - 1]!.slug === bound.slug && toMicroIso(pageUpdatedIso(window[cut - 1]!)) === boundTs) cut--;
+          if (cut > 0) {
+            window = window.slice(0, cut);
+          } else {
+            const expanded = await engine.listPages({
+              ...(opts.sinceSlug !== undefined
+                ? { updatedAfterKeyset: { updatedAt: since, slug: opts.sinceSlug } }
+                : { updated_after: since }),
+              sourceIds: sources,
+              excludePrivate: remote,
+              limit: sources.length + 1,
+              sort: 'updated_asc',
+            });
+            let eCut = Math.min(expanded.length, sources.length);
+            if (expanded.length > sources.length) {
+              const nextRow = expanded[sources.length]!;
+              const nextTs = toMicroIso(pageUpdatedIso(nextRow));
+              while (eCut > 0 && expanded[eCut - 1]!.slug === nextRow.slug && toMicroIso(pageUpdatedIso(expanded[eCut - 1]!)) === nextTs) eCut--;
+            }
+            window = expanded.slice(0, eCut);
+            overflow = expanded.length > window.length;
+          }
+        }
+        const pageSource = (p: (typeof pages)[number]) => p.source_id ?? opts.sourceId;
         // Labels are best-effort on an unfloored read; with a floor, an unreadable tier fails the arm closed.
-        const verdicts = await pageActivationVerdicts(engine, window.map(p => ({ source_id: opts.sourceId, slug: p.slug })), { floor: policy.floor })
+        const verdicts = await pageActivationVerdicts(engine, window.map(p => ({ source_id: pageSource(p), slug: p.slug })), { floor: policy.floor })
           .catch((error: unknown) => {
             if (policy.floor) throw error;
-            return new Map(window.map(p => [pageKey({ source_id: opts.sourceId, slug: p.slug }),
+            return new Map(window.map(p => [pageKey({ source_id: pageSource(p), slug: p.slug }),
               { tier: 'unknown' as const, origin: { channel: 'unrecorded' }, belowFloor: false, suppressed: false, unconfirmed: false }]));
           });
         acc.pages = {
           status: 'ok',
-          overflow: pages.length > DELTA_PAGE_FETCH_LIMIT,
+          overflow,
           rows: window.flatMap((p) => {
-            const v = verdicts.get(pageKey({ source_id: opts.sourceId, slug: p.slug }));
+            const v = verdicts.get(pageKey({ source_id: pageSource(p), slug: p.slug }));
             return v && !v.belowFloor ? [{ p, trust: { ...trustFields(v.tier, v.origin), ...(v.unconfirmed ? { unconfirmed: true as const } : {}), ...('guest' in v && v.guest ? { origin: 'guest', guest: v.guest } : {}) } }] : [];
           }).map(({ p, trust }) => ({
             slug: p.slug,
-            source_id: opts.sourceId,
+            source_id: pageSource(p),
             title: p.title,
             // Column-precision cursor: `next_cursor.since` minted from a JS Date
             // re-selects every same-millisecond row on the next wake.
-            updated_at:
-              p.updated_at_iso ?? (p.updated_at instanceof Date ? p.updated_at.toISOString() : String(p.updated_at)),
+            updated_at: pageUpdatedIso(p),
             ...trust,
           })),
         };
@@ -1047,17 +1081,37 @@ async function assembleDelta(
         const { resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
         const visibility = worldOnlyFacts(remote) ? (['world'] as ('private' | 'world')[]) : undefined;
         const excludePrivate = await resolveExcludePrivatePages(engine, remote ? undefined : false);
-        const rows = await engine.listFactsKeyset(
-          opts.sourceId,
-          after ? { createdAt: after.at, id: after.id } : null,
-          { activeOnly: true, limit: DELTA_FACT_FETCH_LIMIT + 1, visibility, excludePrivate, fingerprint: true, eligibility: { floor: policy.floor } },
-        );
+        const keysetOpts = { activeOnly: true, limit: DELTA_FACT_FETCH_LIMIT + 1, visibility, excludePrivate, fingerprint: true, eligibility: { floor: policy.floor } };
+        const keysetAfter = after ? { createdAt: after.at, id: after.id } : null;
+        const iso = (r: { created_at_iso?: string; created_at: Date }) => r.created_at_iso ?? r.created_at.toISOString();
+        const cmpAsc = (a: { created_at_iso?: string; created_at: Date; id: number }, b: { created_at_iso?: string; created_at: Date; id: number }) => {
+          const ta = toMicroIso(iso(a)), tb = toMicroIso(iso(b));
+          return ta < tb ? -1 : ta > tb ? 1 : a.id - b.id;
+        };
+        const rows = sources
+          ? (await Promise.all(sources.map(src => engine.listFactsKeyset(src, keysetAfter, keysetOpts)))).flat().sort(cmpAsc)
+          : await engine.listFactsKeyset(opts.sourceId, keysetAfter, keysetOpts);
         const kept = rows.slice(0, DELTA_FACT_FETCH_LIMIT);
         const probe = rows.length > DELTA_FACT_FETCH_LIMIT ? rows[DELTA_FACT_FETCH_LIMIT] : null;
-        const iso = (r: (typeof rows)[number]) => r.created_at_iso ?? r.created_at.toISOString();
         const members = new Map<number, number>();
         // #5888: duplicates collapse to their newest representative, as in hot memory.
-        const collapsed = await collapseHotFacts(engine, opts.sourceId, kept, members);
+        let collapsed: Awaited<ReturnType<typeof collapseHotFacts<(typeof kept)[number]>>>;
+        if (sources) {
+          const bySource = new Map<string, typeof kept>();
+          for (const r of kept) {
+            const src = r.source_id ?? opts.sourceId;
+            bySource.set(src, [...(bySource.get(src) ?? []), r]);
+          }
+          const parts = await Promise.all([...bySource.entries()].map(([src, group]) => collapseHotFacts(engine, src, group, members)));
+          const firstIdx = new Map<number, number>();
+          kept.forEach((r, i) => {
+            const rep = members.get(r.id) ?? r.id;
+            if (!firstIdx.has(rep)) firstIdx.set(rep, i);
+          });
+          collapsed = parts.flat().sort((a, b) => (firstIdx.get(a.id) ?? 0) - (firstIdx.get(b.id) ?? 0));
+        } else {
+          collapsed = await collapseHotFacts(engine, opts.sourceId, kept, members);
+        }
         // #8042: a remote reader gets a fact taken from third-party text quoted.
         const shown: Array<(typeof collapsed)[number] & { quoted?: 'transcript' }> = remote ? await quoteFacts(engine, collapsed, opts.untrusted === true) : collapsed;
         acc.facts = {
@@ -1098,7 +1152,7 @@ async function assembleDelta(
     for (const name of entities) {
       if (pastDeadline()) return;
       try {
-        const res = await buildEntityCard(engine, opts.sourceId, name, { remote, readerRemote: opts.untrusted === true, eligibility: { floor: policy.floor }, omitQuarantined: true });
+        const res = await buildEntityCard(engine, opts.sourceId, name, { remote, readerRemote: opts.untrusted === true, eligibility: { floor: policy.floor }, omitQuarantined: true, ...(sources ? { sources } : {}) });
         if (res.found && res.card) {
           for (const t of res.card.open_threads ?? []) {
             if (!since || (t.date && isAfter(t.date, since))) items.push(t);

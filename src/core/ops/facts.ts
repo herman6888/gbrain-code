@@ -31,7 +31,7 @@ import type { Operation, OperationContext, ParamDef } from './contract.ts';
 import type { Notice } from '../agent-output.ts';
 import { OperationError, opError, verbError } from './contract.ts';
 import { invalidParam, paramUse } from './op-fix.ts';
-import { parseSourceIdParam, sourceScopeOpts, stampEvidenceSafe } from './context.ts';
+import { localFederatedScope, parseSourceIdParam, sourceScopeOpts, stampEvidenceSafe } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { boundRecallChars, MEMORY_RECALL_MAX_CHARS, parseMaxChars } from './qm-memory.ts';
 import { markKeywordHits } from '../search/evidence.ts';
@@ -719,10 +719,11 @@ const dropAll = <T>(items: T[]) => ({ items: [] as T[], meta: { budget: 0, used:
  * the facts' own ids, so hot memory (and every MCP `_meta`) stays unchanged.
  * Fail-soft like the rest of the pack: a failed read leaves `provenance` null.
  */
-async function withProvenance<T extends { id: number }>(engine: BrainEngine, sourceId: string, facts: T[]): Promise<Array<T & { provenance: string | null }>> {
+async function withProvenance<T extends { id: number }>(engine: BrainEngine, sourceScope: string | readonly string[], facts: T[]): Promise<Array<T & { provenance: string | null }>> {
   if (facts.length === 0) return [];
   const rows = await engine.executeRaw<{ id: number | string; source: string | null }>(
-    'SELECT id, source FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[])', [sourceId, facts.map((f) => f.id)],
+    Array.isArray(sourceScope) ? 'SELECT id, source FROM facts WHERE source_id = ANY($1::text[]) AND id = ANY($2::bigint[])' : 'SELECT id, source FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[])',
+    [Array.isArray(sourceScope) ? [...sourceScope] : sourceScope, facts.map((f) => f.id)],
   ).catch(() => []);
   const byId = new Map(rows.map((r) => [Number(r.id), r.source]));
   return facts.map((f) => ({ ...f, provenance: byId.get(f.id) ?? null }));
@@ -1101,28 +1102,27 @@ const delta: Operation = {
         lastWakeAt: now, factsCursor: { at: now, id: null }, degradedWakes: 'reset',
       });
       await gcSessionContextState(ctx.engine);
+      const roSession = !wrote.ok && wrote.error === 'read_only', firstCursor = cur.encodeDeltaCursor(first);
       ctx.emitNotice?.({
-        code: 'empty_retrieval',
-        kind: 'info',
-        why: `delta started this session's cursor now (${now}); this call and later calls return only changes after it. To read earlier changes, replay statelessly with since (no session_id), which leaves this cursor alone.`,
-        fix: { argv: ['gbrain', 'delta', '--since', '<since>'], mcp: { tool: 'delta', arguments: { since: '<since>' } },
-          inputs: [{ name: 'since', how: 'the ISO 8601 time to read changes from, e.g. 24 hours ago' }],
-          consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the changes before this session started without moving its cursor.', docs: DELTA_REPLAY_DOCS },
+        code: 'empty_retrieval', kind: 'info',
+        why: roSession ? `this connection is read-only, so delta did not persist the session cursor (${now}); pass next_cursor.cursor (or since) on later calls so changes are not skipped.` : `delta started this session's cursor now (${now}); this call and later calls return only changes after it. To read earlier changes, replay statelessly with since (no session_id), which leaves this cursor alone.`,
+        fix: roSession ? { argv: ['gbrain', 'delta', '--cursor', firstCursor], mcp: { tool: 'delta', arguments: { cursor: firstCursor } }, consent: [], actor: 'agent', requires_exclusive: false, why: 'Passes the cursor explicitly on a read-only connection.', docs: DELTA_REPLAY_DOCS } : { argv: ['gbrain', 'delta', '--since', '<since>'], mcp: { tool: 'delta', arguments: { since: '<since>' } }, inputs: [{ name: 'since', how: 'the ISO 8601 time to read changes from, e.g. 24 hours ago' }], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the changes before this session started without moving its cursor.', docs: DELTA_REPLAY_DOCS },
       });
-      if (!wrote.ok) emitIncomplete('session_state', bumpLocalDegraded(sourceId, clientId, sessionId, true));
+      if (!wrote.ok && !roSession) emitIncomplete('session_state', bumpLocalDegraded(sourceId, clientId, sessionId, true));
       return {
         protocol_version: MEMORY_VERBS_VERSION,
         since: now, pages: [], facts: [], threads: [], text: '', has_more: false,
-        next_cursor: { since: now, slug: '', cursor: cur.encodeDeltaCursor(first) },
-        ...(wrote.ok ? {} : { degraded_reason: 'session_state' }),
+        next_cursor: { since: now, slug: '', cursor: firstCursor },
+        ...(roSession ? { cursor_persisted: false } : {}),
+        ...(!wrote.ok && !roSession ? { degraded_reason: 'session_state' } : {}),
         ...(budgetTokens !== null ? { budget_tokens: budgetTokens, budget_used: 0, dropped_count: 0 } : {}),
         ...(p.beliefs === true ? { beliefs: { source_id: sourceId, since: now, until: now, coverage_from: null, changes: [], truncated: false } } : {}),
       };
     }
 
-    const effectiveSince = start.pages.since;
+    const effectiveSince = start.pages.since, deltaSources = !sessionId && ctx.remote === false ? localFederatedScope(ctx).sourceIds : undefined;
     const res = await assembleDeltaContext(ctx.engine, {
-      sourceId,
+      sourceId, ...(deltaSources && deltaSources.length > 1 ? { sources: deltaSources } : {}),
       since: effectiveSince,
       ...(start.pages.slug !== undefined ? { sinceSlug: start.pages.slug } : {}),
       factsAfter: start.facts,
@@ -1139,7 +1139,7 @@ const delta: Operation = {
     // (one echo dictionary). The cursors read the raw rows at the delivered
     // index and local callers get the delivered facts back raw below.
     const rawPages = res.deltaPages ?? [];
-    const rawFacts = await withProvenance(ctx.engine, sourceId, res.facts ?? []);
+    const rawFacts = await withProvenance(ctx.engine, deltaSources && deltaSources.length > 1 ? deltaSources : sourceId, res.facts ?? []);
     const view = redactRetrievalOutput([{ pages: rawPages, facts: rawFacts, threads: res.openThreads ?? [] }], {}).results[0];
     let pages = view.pages;
     let facts = view.facts;
@@ -1153,13 +1153,12 @@ const delta: Operation = {
     const fetchedPages = pages.length;
     const fetchedFacts = facts.length;
     if (budgetTokens !== null) {
-      // packToBudget keeps a contiguous PREFIX (order-preserving, stops at the
-      // first overflow), which both arms' delivered-prefix cursors depend on.
-      // #4761: reserve the envelope + headers and every thread line, then cost
-      // each page/fact as its rendered line.
-      itemBudget =
-        budgetTokens - deltaHeaderCost(effectiveSince) - threads.reduce((n, t) => n + lineCost(renderThreadLine(t)), 0);
-      const pagePack = itemBudget > 0 ? packToBudget(pages, (pg) => lineCost(renderPageLine(pg)), itemBudget) : dropAll(pages);
+      // packToBudget keeps a contiguous PREFIX (for delivered-prefix cursors);
+      // #4761 reserves envelope/headers/threads and costs each rendered line.
+      itemBudget = budgetTokens - deltaHeaderCost(effectiveSince) - threads.reduce((n, t) => n + lineCost(renderThreadLine(t)), 0);
+      const pageCost = (pg: (typeof pages)[number]) => lineCost(renderPageLine(pg));
+      const rawPagePack = itemBudget > 0 ? packToBudget(pages, pageCost, itemBudget) : dropAll(pages);
+      const pagePack = deltaSources && deltaSources.length > 1 ? cur.trimFederatedPagePack(rawPages, rawPagePack, pageCost) : rawPagePack;
       pages = pagePack.items;
       const remaining = itemBudget - pagePack.meta.used;
       const factPack = remaining > 0 ? packToBudget(facts, (f) => lineCost(renderFactLine(f)), remaining) : dropAll(facts);
@@ -1226,25 +1225,24 @@ const delta: Operation = {
       throw e;
     }
 
-    let degradedReason = res.degradedReason;
+    let degradedReason = res.degradedReason, cursorPersisted = true;
     if (sessionId) {
       const wrote = await upsertSessionContextState(ctx.engine, sourceId, clientId, sessionId, {
-        lastWakeAt: pagesNext.since,
-        cursorSlug: pagesNext.slug ?? '',
-        factsCursor: { at: factsNext.at, id: factsNext.id },
-        degradedWakes: incomplete ? 'increment' : 'reset',
+        lastWakeAt: pagesNext.since, cursorSlug: pagesNext.slug ?? '', factsCursor: { at: factsNext.at, id: factsNext.id }, degradedWakes: incomplete ? 'increment' : 'reset',
       });
-      if (!wrote.ok) degradedReason = degradedReason ? `${degradedReason},session_state` : 'session_state';
-      const consecutive = wrote.ok ? (bumpLocalDegraded(sourceId, clientId, sessionId, false), wrote.degradedWakes) : bumpLocalDegraded(sourceId, clientId, sessionId, true);
+      if (!wrote.ok && wrote.error === 'read_only') {
+        cursorPersisted = false;
+        const exactNext = cur.encodeDeltaCursor(next);
+        ctx.emitNotice?.({ code: 'empty_retrieval', kind: 'info', why: 'this connection is read-only, so delta did not advance the stored session cursor; pass next_cursor.cursor on the next call to avoid replaying this window.', fix: { argv: deltaArgv({ cursor: exactNext }), mcp: { tool: 'delta', arguments: { cursor: exactNext } }, consent: [], actor: 'agent', requires_exclusive: false, why: 'Advances statelessly from next_cursor.cursor on a read-only connection.', docs: DELTA_REPLAY_DOCS } });
+      } else if (!wrote.ok) degradedReason = degradedReason ? `${degradedReason},session_state` : 'session_state';
+      const consecutive = wrote.ok ? (bumpLocalDegraded(sourceId, clientId, sessionId, false), wrote.degradedWakes) : wrote.error === 'read_only' ? 1 : bumpLocalDegraded(sourceId, clientId, sessionId, true);
       if (degradedReason) emitIncomplete(degradedReason, consecutive);
-    } else if (degradedReason) {
-      emitIncomplete(degradedReason, 1);
-    }
+    } else if (degradedReason) emitIncomplete(degradedReason, 1);
 
     // A budget too small for even ONE waiting item would return has_more
     // forever; say so with the budget that fits the next item.
     if (budgetTokens !== null && pages.length === 0 && facts.length === 0 && (pagesDropped > 0 || factsDropped > 0)) {
-      const nextItem = fetchedPages > 0 ? lineCost(renderPageLine(view.pages[0])) : fetchedFacts > 0 ? lineCost(renderFactLine(view.facts[0])) : 0;
+      const nextItem = fetchedPages > 0 ? cur.leadingPageGroupCost(rawPages, view.pages, Boolean(deltaSources && deltaSources.length > 1), (pg) => lineCost(renderPageLine(pg))) : fetchedFacts > 0 ? lineCost(renderFactLine(view.facts[0])) : 0;
       const needed = budgetTokens - itemBudget + nextItem;
       const bigger = { ...retryArgs, budget_tokens: needed };
       ctx.emitNotice?.({
@@ -1290,6 +1288,7 @@ const delta: Operation = {
       // Stateless resume: pass `cursor` back (exact, both arms). Older clients
       // pass `since` + `since_slug` (conservative: may re-see, never skips).
       next_cursor: { since: legacy.since, slug: legacy.slug ?? '', cursor: cur.encodeDeltaCursor(next) },
+      ...(cursorPersisted ? {} : { cursor_persisted: false }),
       // Replay audit trail: where each arm started and where it resumes.
       cursor_arms: {
         pages: { start: { since: start.pages.since, slug: start.pages.slug ?? null }, next: { since: pagesNext.since, slug: pagesNext.slug ?? null } },

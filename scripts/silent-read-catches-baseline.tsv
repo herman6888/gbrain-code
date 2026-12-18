@@ -396,7 +396,6 @@ src/commands/hook.ts#stopPushDebounceMs	catch_empty	1
 src/commands/hook.ts#stopPushIfDue	catch_empty	2
 src/commands/import-calls.ts#callScopeStdio	catch_empty	1
 src/commands/import-calls.ts#listCallFiles>walk	catch_empty	1
-src/commands/import.ts#collectSyncableFiles>walk	catch_empty	1
 src/commands/import.ts#resealEmbeddingUsd	catch_empty	1
 src/commands/import.ts#runImport	catch_empty	4
 src/commands/import.ts#runImport	promise_catch_empty	1
@@ -867,7 +866,6 @@ src/core/context/session-state.ts#gcSessionContextState	capability_refusal_swall
 src/core/context/session-state.ts#gcSessionContextState	catch_empty	1
 src/core/context/session-state.ts#getCheckpointManifest	capability_refusal_swallowed	1
 src/core/context/session-state.ts#getCheckpointManifest	catch_empty	1
-src/core/context/session-state.ts#getSessionContextState	capability_refusal_swallowed	1
 src/core/context/session-state.ts#getSessionContextState	catch_empty	1
 src/core/context/session-state.ts#readDeltaSessionState	capability_refusal_swallowed	1
 src/core/context/session-state.ts#upsertSessionContextState	capability_refusal_swallowed	1
@@ -1443,8 +1441,6 @@ src/core/persistence/index-lock-reclaim.ts#readIndexLockReclaims	catch_empty	1
 src/core/persistence/journal.ts#writeHealthFacts	capability_refusal_swallowed	1
 src/core/persistence/journal.ts#writeHealthFacts	promise_catch_empty	1
 src/core/persistence/label-edit.ts#withStoredLabels	catch_empty	1
-src/core/persistence/landing-gaps.ts#readLandingGaps	capability_refusal_swallowed	2
-src/core/persistence/landing-gaps.ts#readLandingGaps	promise_catch_empty	1
 src/core/persistence/links-preparation.ts#liveSlugAliases	capability_refusal_swallowed	1
 src/core/persistence/links-preparation.ts#prepareAutomaticLinks	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#adoptLocalEditsOn	promise_catch_empty	1
