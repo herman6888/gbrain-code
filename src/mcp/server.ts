@@ -14,7 +14,7 @@ import { clampSurface, createStdioSurfaceState, resolveAdvertisedSurface, stdioT
 import { noticeBlock, renderNotice, type Notice } from '../core/agent-output.ts';
 import { disabledOpsForPublishGates } from './publish-gates.ts';
 import { parseResultRowsMode, resolveResultRowsMode } from './result-rows.ts';
-import { loadConfig } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { requestConfigRows, withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { gcSessionContextState } from '../core/context/session-state.ts';
 import { createSessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
@@ -240,7 +240,7 @@ export async function stdioVisibleTools<T extends OperationMeta>(
       gateDisabled = new Set(surfacedOps.filter(o => o.publishGateKey).map(o => o.name));
     } else {
       try {
-        gateDisabled = await disabledOpsForPublishGates(engine, loadConfig(), { transport: 'stdio' });
+        gateDisabled = await disabledOpsForPublishGates(engine, tryLoadConfig(), { transport: 'stdio' });
       } catch {
         gateDisabled = new Set(surfacedOps.filter(o => o.publishGateKey).map(o => o.name));
       }
@@ -409,7 +409,7 @@ function installStandaloneStdioShutdown(
 }
 
 export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpSurface; surfaceSource?: SurfaceSource; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: McpAccess; advertise?: McpSurface; stdioMember?: string; lifecycle?: StdioMcpLifecycle } = {}) {
-  const config = loadConfig();
+  const config = tryLoadConfig();
   const bootPhase = (phase: string) => { try { opts.onBootPhase?.(phase); } catch { /* diagnostic only */ } };
   // Refuse to serve a well-formed GBRAIN_SOURCE that no active source row
   // backs (see source-preflight.ts). Throws before any transport is attached.
@@ -620,8 +620,11 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     try { startupSweep?.cancel(); } catch { /* silent-read-ok: best-effort shutdown cancel */ }
     ipcBinding?.close();
     ipcBinding = null;
-    // Cathedral 5: abort the in-flight checkpoint harvest + drop its queue BEFORE engine.disconnect.
-    await import('../core/context/checkpoint-harvest.ts').then((m) => m.shutdownCheckpointHarvest()).catch(() => { /* silent-read-ok: best-effort harvest abort */ });
+    // Cathedral 5: abort the in-flight checkpoint harvest + shadow observations BEFORE engine.disconnect.
+    await Promise.all([
+      import('../core/context/checkpoint-harvest.ts').then((m) => m.shutdownCheckpointHarvest()).catch(() => { /* silent-read-ok: best-effort harvest abort */ }),
+      import('./resolve-ipc-binding.ts').then((m) => m.shutdownShadowObservations(500, engine)).catch(() => { /* silent-read-ok: best-effort shadow abort */ }),
+    ]);
   };
   if (opts.lifecycle) {
     opts.lifecycle.onShutdown(cleanupMcp);

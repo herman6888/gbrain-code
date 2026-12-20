@@ -1,11 +1,12 @@
 import type { BrainEngine } from '../engine.ts';
 import type { EpisodeQuery, EpisodeStatus } from '../episodes/types.ts';
+import { VOICE_REF_RE } from '../voice-ref/identity.ts';
 import type { Action } from '../agent-output.ts';
 import { OperationError, type OpErrorOpts, type Operation, type OperationContext } from './contract.ts';
 import { hostFix, invalidParam, opTransport, readFix } from './op-fix.ts';
 import { requestSourceScope } from './search-source-scope.ts';
 import { ALL_SOURCES, isValidSourceId } from '../source-id.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 import { currentReadMode } from '../access/scope-read.ts';
 import {
   EPISODE_QUERY_OP_NAME,
@@ -183,6 +184,7 @@ function queryToCliArgv(q: Omit<EpisodeQuery, 'cursor'>): string[] {
   if (q.experiment !== undefined) argv.push('--experiment', q.experiment);
   if (q.domain !== undefined) argv.push('--domain', q.domain);
   if (q.subject !== undefined) argv.push('--subject', q.subject);
+  if (q.voice_ref !== undefined) argv.push('--voice-ref', q.voice_ref);
   if (q.term !== undefined) argv.push('--term', q.term);
   if (q.format !== undefined) argv.push('--format', q.format);
   if (q.eligibility !== undefined) argv.push('--eligibility', q.eligibility);
@@ -284,7 +286,7 @@ export function normalizeEpisodeServiceError(
       },
     );
   }
-  if (ctx.remote !== false) {
+  if (appliesRemoteReadPolicy(ctx.remote)) {
     return episodeOpError(
       'episodes_failed',
       'The engineering episodes query failed on the brain host.',
@@ -459,6 +461,7 @@ export function validateEpisodeQuery(
   const experiment = validateOptionalToken(ctx, p.experiment, 'experiment', TOKEN_RE, 'experiment must be a non-empty handle without whitespace or control characters (max 256 chars).');
   const domain = validateOptionalToken(ctx, p.domain, 'domain', TOKEN_RE, 'domain must be a non-empty dictionary token without whitespace or control characters (max 256 chars).');
   const subject = validateOptionalToken(ctx, p.subject, 'subject', TOKEN_RE, 'subject must be a non-empty dictionary token without whitespace or control characters (max 256 chars).');
+  const voice_ref = validateOptionalToken(ctx, p.voice_ref, 'voice_ref', VOICE_REF_RE, 'voice_ref must be a canonical opaque voice:v1:<64-hex> reference.');
   const rawTerm = validateOptionalToken(ctx, p.term, 'term', QUERY_TERM_RE, 'term must be a non-empty query string without control characters (max 256 chars).');
   let term: string | undefined;
   if (rawTerm !== undefined) {
@@ -513,6 +516,7 @@ export function validateEpisodeQuery(
     ...(experiment !== undefined ? { experiment } : {}),
     ...(domain !== undefined ? { domain } : {}),
     ...(subject !== undefined ? { subject } : {}),
+    ...(voice_ref !== undefined ? { voice_ref } : {}),
     ...(term !== undefined ? { term } : {}),
     ...(format !== undefined ? { format } : {}),
     ...(eligibility !== undefined ? { eligibility } : {}),
@@ -607,6 +611,10 @@ const episode_query: Operation = {
       type: 'string',
       description: 'Filter by registered subject token (strict scope matching).',
     },
+    voice_ref: {
+      type: 'string',
+      description: 'Filter by exact canonical opaque voice reference (voice:v1:<64-hex>; zero raw audio or transcript transfer).',
+    },
     term: {
       type: 'string',
       description: 'Tokenized conjunctive filter across indexed fields, args, and result slots (case-insensitive, supports multi-word queries).',
@@ -632,10 +640,10 @@ const episode_query: Operation = {
   },
   cliHints: { name: 'episode-query', hidden: true },
   handler: async (ctx, p) => {
-    const isLocalCli = ctx.remote === false;
+    const isLocalCli = !appliesRemoteReadPolicy(ctx.remote);
     if (!isLocalCli) {
       const { readPublishGate } = await import('../../mcp/publish-gates.ts');
-      const published = await readPublishGate(ctx.engine, ctx.config, EPISODES_PUBLISH_GATE_KEY, ctx.transport);
+      const published = await readPublishGate(ctx.engine, ctx.config, EPISODES_PUBLISH_GATE_KEY, ctx.remote === false ? 'http' : ctx.transport);
       if (!published) throw episodeDisabledError(ctx, { gateOff: true });
     }
 
@@ -674,7 +682,26 @@ const episode_query: Operation = {
     }
 
     try {
-      return await runQueryEpisodes(ctx.engine, query, reader);
+      const result = await runQueryEpisodes(ctx.engine, query, reader);
+      if (isLocalCli && !serviceOverrideForTests && reader === undefined) {
+        const items = Array.isArray(result.items) ? (result.items as Array<{ voice_ref?: unknown }>) : [];
+        const refs = items.map((i) => i?.voice_ref).filter((v): v is string => typeof v === 'string');
+        if (refs.length > 0) {
+          try {
+            const { resolvePersonalArchiveVoiceLinks } = await import('../episodes/personal-default.ts');
+            const voiceLinks = await resolvePersonalArchiveVoiceLinks(ctx.engine, refs, {
+              remote: false,
+              config: ctx.config,
+              brainId: ctx.brainId,
+            });
+            if (Object.keys(voiceLinks).length > 0) {
+              return { ...result, voice_links: voiceLinks };
+            }
+          } catch { // silent-read-ok: optional owner-local voice_links enrichment never fails episode_query
+          }
+        }
+      }
+      return result;
     } catch (err) {
       throw normalizeEpisodeServiceError(ctx, err, query);
     }

@@ -13,6 +13,7 @@ gbrain transcripts archive run                         # write them (keyword-onl
 gbrain transcripts archive run --embed                 # write, release today's open-day holds, and embed now
 gbrain transcripts archive run --quiet-minutes 0       # release today's open-day holds immediately without waiting
 gbrain transcripts archive run --max-bytes 2gb         # raise the Hermes SQLite store cap for one run (up to 16gb)
+gbrain transcripts archive run --include-guardian      # also archive Codex guardian_review rollouts
 gbrain transcripts archive backfill --from 2026-09-01  # older history, newest days first
 gbrain transcripts archive status                      # readers as of the last run, timezone, archived and held days
 gbrain doctor --only transcript_archive_freshness      # is it keeping up?
@@ -20,10 +21,12 @@ gbrain doctor --only transcript_archive_freshness      # is it keeping up?
 
 ## On by default
 
-`transcripts.archive.enabled` decides. Set to on or off, it always wins. Unset, it is on when the brain is personal
-(`brain.audience personal`, or an undeclared brain the audience heuristic reads as personal; see
+`transcripts.archive.enabled` decides. Set to on or off, it always wins. Unset, it is on when the personal host brain is active
+(`brain.audience personal`, or an undeclared host brain the audience heuristic reads as personal; see
 [ambient writeback](ambient-writeback.md#who-gets-asked-and-who-is-never-asked)) and off on a shared or unknown brain,
-which is only offered it. It is always off on a thin client and for a remote caller: the archive reads the harness
+which is only offered it. Mounted (non-`host`) brains — and invocations whose active brain cannot be resolved safely —
+keep archiving off by default even if `brain.audience` is `personal`, unless explicitly enabled with
+`gbrain --brain <id> transcripts archive on`. It is always off on a thin client and for a remote caller: the archive reads the harness
 sessions of the brain host's own machine. If the setting cannot be read, it counts as off.
 
 `gbrain init` and `gbrain setup <harness>` state the archive in their first-run settings, and an existing personal
@@ -111,7 +114,7 @@ Every command takes `--json` and `--source <id>` (the archive source, `conversat
 - `conversations/days/<YYYY-MM-DD>`: an index of every conversation archived for that day.
 
 Frontmatter carries `transcript_archive` (harness, day, timezone, message count, first and last timestamp, whether
-the day is complete) beside the usual `transcript_import` block.
+the day is complete) beside the usual `transcript_import` block. Archived transcript pages do not populate `wanted_links`, and Codex `guardian_review` approval rollouts are skipped by default across `archive run`, `archive backfill`, and setup history import unless you pass `--include-guardian` on `archive run` / `archive backfill` or set `transcripts.codex.include_guardian true`.
 
 Running the archive again on the same input changes nothing. A day still in progress is rewritten in place as it
 grows, and closes once its last message is older than `transcripts.archive.quiet_minutes` (default 180; set to `0` or pass `--quiet-minutes 0` to release open-day holds immediately, or pass `--embed` on `run` to release open-day holds and embed touched pages right away while keeping backfill approval unchanged).
@@ -324,6 +327,18 @@ Three OpenClaw limits to know:
   archive merges the `.jsonl.reset.<stamp>` file of the same session with the Gateway's history, each message once,
   so the earlier messages stay. When neither holds a message the day page already has, the page is kept as it is
   (day status `kept`), so a reset never shrinks or replaces the archive.
+
+## Auditing unwritten memory promises (`gbrain transcripts audit-unwritten`)
+
+**Say to your agent:** *"Run a read-only audit on my recent Claude Code transcripts to check for unkept memory promises or unwritten corrections."*
+
+To measure whether an agent promised to remember something or acknowledged a user correction without writing a durable fact or page, run:
+
+```bash
+gbrain transcripts audit-unwritten --harness claude-code --since 30d --json
+```
+
+This diagnostic is strictly read-only, runs engine-free by default (safe beside a live PGLite `gbrain serve` and on thin clients), and emits only text-free local locators and counts. When `--check-db` is passed, `already_accurately_stored` queries only canonical `facts` and non-conversation pages (`type <> 'conversation'`) created before the exchange so default-on conversation archive pages never self-match. See [ambient writeback: audit-unwritten](ambient-writeback.md#audit-unwritten) for the full 5+1 execution-state taxonomy and `schema_version: 1` JSON shape.
 
 ## Repo-less brains
 

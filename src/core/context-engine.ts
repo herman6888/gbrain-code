@@ -38,7 +38,7 @@ import {
 import { assembleMessagesWithFolding, getSharedFoldStore, planCompactWithFolding, resolveContextFoldingConfig, unfoldWithConfig, type ContextFoldingOptions, type ContextFoldStore, type UnfoldResult } from './context/folding.ts';
 import { classifyCompactOwnerScope, type SessionScopePolicy } from './context/session-scope.ts';
 import { TurnMemory, type PromptCacheMode, type TurnTailCoordinator } from './context/turn-tail.ts';
-import { assembleTurn, type CheckpointState, type MemoizedTurnBundle } from './context/assemble-turn.ts';
+import { assembleTurn, resolveContextEngineBoundedMemory, type AssembleTurnParams, type CheckpointState, type MemoizedTurnBundle } from './context/assemble-turn.ts';
 import { TURN_CONTEXT_ENVELOPE } from './context/turn-context-envelope.ts';
 import { loadContextModule } from './context/load-warning.ts';
 import { extractMessageText as messageText, getPriorContextText } from './context/prior-context.ts';
@@ -841,8 +841,10 @@ async function engineCorpusDir(
 ): Promise<string> {
   const configured = cfg?.dream?.synthesize?.session_corpus_dir;
   const { ensureGbrainHome, resolveGbrainHome } = await import('./gbrain-home.ts');
+  const { assertValidGbrainHomeForWrite } = await import('./gbrain-home-guard.ts');
   const { mkdirSync } = await import('node:fs');
   const { isAbsolute, join: joinPath } = await import('node:path');
+  assertValidGbrainHomeForWrite();
   let home: string;
   try {
     home = ensureGbrainHome();
@@ -996,6 +998,7 @@ export function createGBrainContextEngine(ctx: {
   tailCoordinator?: TurnTailCoordinator;
   coreLane?: OpenClawCoreLane;
   turnMemory?: TurnMemory<MemoizedTurnBundle>;
+  boundedMemory?: AssembleTurnParams['boundedMemory'];
   logger?: OpenClawCoreLogger;
 }): ContextEngine {
   const workspaceDir = ctx.workspaceDir ?? hookSessionCwd();
@@ -1043,8 +1046,9 @@ export function createGBrainContextEngine(ctx: {
         const cfg = loadConfig();
         if (cfg?.engine === 'pglite' && cfg.database_path) {
           const ipc = await loadContextModule('src/core/context/resolve-ipc.ts', () => import('./context/resolve-ipc.ts'));
-          const secret = ipc.readIpcSecret(cfg.database_path);
-          if (!secret) return null;
+          const secret = ipc.readIpcSecretForConfig(cfg);
+          const sock = ipc.resolveSocketPathForConfig(cfg);
+          if (!secret || !sock) return null;
           // bankOnly rides along DELIBERATELY (version-skew fix, pre-landing
           // review): a NEW serve checks manifestOnly FIRST (read-only arm);
           // an OLD serve has no manifestOnly branch and would otherwise fall
@@ -1053,7 +1057,7 @@ export function createGBrainContextEngine(ctx: {
           // old serve takes the banking arm (no assembly, no cursor advance,
           // and with no window/entities in this request, no banking either).
           const source = await sessionSourceFor(cfg, sessionId, dbCorpusCache);
-          const res = await ipc.requestContextPack(ipc.resolveSocketPath(cfg.database_path), {
+          const res = await ipc.requestContextPack(sock, {
             secret, sessionId, manifestOnly: true, bankOnly: true, ...(source ? { sourceId: source } : {}),
           });
           if (res === ipc.IPC_UNAVAILABLE || !('ok' in res) || !res.ok || !res.block) return null;
@@ -1243,9 +1247,10 @@ export function createGBrainContextEngine(ctx: {
     // Rung 2 — PGLite: serve owns the lock; one bankOnly+flush round trip.
     if (cfg?.engine === 'pglite' && cfg.database_path) {
       const ipc = await import('./context/resolve-ipc.ts');
-      const secret = ipc.readIpcSecret(cfg.database_path);
-      if (!secret) return { status: 'banked', reason: 'no_serve' };
-      const res = await ipc.requestContextPack(ipc.resolveSocketPath(cfg.database_path), {
+      const secret = ipc.readIpcSecretForConfig(cfg);
+      const sock = ipc.resolveSocketPathForConfig(cfg);
+      if (!secret || !sock) return { status: 'banked', reason: 'no_serve' };
+      const res = await ipc.requestContextPack(sock, {
         secret,
         sessionId,
         window: windowTurns.slice(-COMPACT_BANK_WINDOW_TURNS),
@@ -1385,6 +1390,7 @@ export function createGBrainContextEngine(ctx: {
       const checkpointSid = sanitizeEngineSessionId(sessionId ?? sessionKey ?? null);
       const normalizedTools = normalizeAvailableTools(availableTools);
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
+      const effectiveBoundedMemory = resolveContextEngineBoundedMemory(ctx.boundedMemory);
       return assembleTurn({
         sessionId, sessionKey, turnId, tokenBudget, availableTools: normalizedTools, checkpointSid, workspaceDir,
         messages: msgs, effectiveMessages, hasCurrentPrompt, includesCurrentPrompt, currentPrompt: hasCurrentPrompt ? prompt : undefined, scopeParams,
@@ -1394,6 +1400,7 @@ export function createGBrainContextEngine(ctx: {
         defaultAgentId: ctx.defaultAgentId, defaultSessionKey: ctx.defaultSessionKey,
         tailCoordinator: ctx.tailCoordinator,
         turnMemory,
+        ...(effectiveBoundedMemory ? { boundedMemory: effectiveBoundedMemory } : {}),
         lastCoreIdentityBySession,
         buildLiveContextBlock: () => formatContextBlock(generateLiveContext(workspaceDir)),
         getCheckpointState,

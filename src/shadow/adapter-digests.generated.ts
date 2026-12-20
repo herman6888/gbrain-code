@@ -141,9 +141,9 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-purge.ts", "92e071b876ec3b2141d18523b37ff9c2a943ff9f3b11c8c3cd7bed00591947a5"],
 
-  ["store-members/facts-remember.ts", "15d99d6a27ea6f78500e77ca5c95b64bf814a58de375359cfc59c31b7aee3753"],
+  ["store-members/facts-remember.ts", "deea51295f1c936c9aa622f5f12bf7749e7de5aa5b8d08477817c74820273ab8"],
 
-  ["store-members/facts-trust-reads.ts", "437c3d6975bd5e75bcacf923ceb33e3c3db107bea13d6588b453576752f14010"],
+  ["store-members/facts-trust-reads.ts", "7d36f2006edee542d207c1365aded14a245ed92d70542b7b8d0d3ada3676a305"],
 
   ["store-members/facts-trust.ts", "a6769ab3a30dc3a4e5b57b1c06c99313ca3f32a8be7ae562d2b0ede8433192d6"],
 
@@ -187,7 +187,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs.ts", "de8fa45449e924319531e95cfb8e10cab766ba2ae14965edbd5feb65893c7dd3"],
 
-  ["store-members/keyword.ts", "aacbf29ce25552640fd47422203dd4094082fb538722c29a0532fa228b0e00f7"],
+  ["store-members/keyword.ts", "e33b58b385c426a65334dbf165f23c22411b6b440a8f3ccd1c9bac5288e98971"],
 
   ["store-members/lexical-reads.ts", "951bf2a2b010c0807625ad745ca1daaf8b2229ff0cb53b57df03a92d8333854a"],
 
@@ -251,7 +251,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-visibility.ts", "929c852a8821af50f576f62ccde59138e097198a9832c79264e230c0dc8b3cd1"],
 
-  ["store-members/pages.ts", "beccbe45f290f27af28c55ee44bf49877aae4e08f13d248bb7476c5f162f7ba2"],
+  ["store-members/pages.ts", "2da32e6749f45df79651694860b2adf886ff0fd25f1ffd2f5850f8133c5dafef"],
 
   ["store-members/part6a-cli-reads-import.ts", "be41c819bc62e6e921dde52b5ced7bc5d81e838f0589bfecdc0fd6dfee3a94c2"],
 
@@ -275,7 +275,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pool-pairs.ts", "8d557aa8fa880c0e6f79988a7f9091792f0b45f5fc0b128bcf0fe81ea1dbb9f0"],
 
-  ["store-members/private-provenance.ts", "9212011cfebef4c1f2364d666ab3596bbc3edc415a0923d9ebc324e5f46dbd61"],
+  ["store-members/private-provenance.ts", "5da220563ba3a093d3dcf5e0d8c9aa36ce20aafcf5e82199ed79bf253b226d76"],
 
   ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
 
@@ -283,7 +283,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/purge-receipt.ts", "b80f6d117b335d95279b58194d5ba669ca5e92ac6920935b1126a3f2bb234606"],
 
-  ["store-members/quoted-takes.ts", "05449ab5a09b28d367e3c0f725cd25ada75eb3897eebe6d74a303899f2c4e117"],
+  ["store-members/quoted-takes.ts", "e81c669120704c0ec8f9cdc3eacd6523e153ccc1ad0692692f0244ba1d0d29b3"],
 
   ["store-members/raw-files.ts", "05d7dbee44cffed92cf8bfe5ef4b7be2cd3ef71cb5bafdcf99e104e98809361b"],
 

@@ -1732,11 +1732,12 @@
           "message: string",
           "name: string",
           "problem: string",
+          "reason?: string | undefined",
           "stack?: string | undefined"
         ],
         "name": "GBrainError",
         "signature": [
-          "new (problem: string, cause_description: string, fix: string, docs_url?: string | undefined) => GBrainError"
+          "new (problem: string, cause_description: string, fix: string, docs_url?: string, reason?: string) => GBrainError"
         ],
         "statics": [
           "captureStackTrace: { (targetObject: object, constructorOpt?: Function): void; (targetObject: object, constructorOpt?: Function): void; (targetObject: object, constructorOpt?: Function): void; }",
@@ -3575,6 +3576,7 @@
           "suppressFlagged?: boolean | undefined",
           "symbolKind?: string | undefined",
           "takesHoldersAllowList?: string[] | undefined",
+          "titlePrefix?: boolean | undefined",
           "tokenBudget?: number | undefined",
           "type?: string | undefined",
           "types?: string[] | undefined",
@@ -7499,6 +7501,7 @@
         "members": [
           "bodyGeneration?: number | undefined",
           "globalPurges?: GlobalPurgeMarker | undefined",
+          "globalWithdrawals?: GlobalPurgeMarker | undefined",
           "page: Page",
           "revision: string",
           "sourceIncarnation: string",
@@ -8979,7 +8982,7 @@
         "kind": "variable",
         "name": "LINK_EXTRACTOR_VERSION_TS",
         "signature": [
-          "\"2026-10-08T00:00:00Z\""
+          "\"2026-12-18T00:00:00Z\""
         ]
       },
       {
@@ -13024,6 +13027,7 @@
           "suppressFlagged?: boolean | undefined",
           "symbolKind?: string | undefined",
           "takesHoldersAllowList?: string[] | undefined",
+          "titlePrefix?: boolean | undefined",
           "tokenBudget?: number | undefined",
           "type?: string | undefined",
           "types?: string[] | undefined",
@@ -14550,11 +14554,12 @@
           "message: string",
           "name: string",
           "problem: string",
+          "reason?: string | undefined",
           "stack?: string | undefined"
         ],
         "name": "GBrainError",
         "signature": [
-          "new (problem: string, cause_description: string, fix: string, docs_url?: string | undefined) => GBrainError"
+          "new (problem: string, cause_description: string, fix: string, docs_url?: string, reason?: string) => GBrainError"
         ],
         "statics": [
           "captureStackTrace: { (targetObject: object, constructorOpt?: Function): void; (targetObject: object, constructorOpt?: Function): void; (targetObject: object, constructorOpt?: Function): void; }",
@@ -15102,6 +15107,7 @@
           "suppressFlagged?: boolean | undefined",
           "symbolKind?: string | undefined",
           "takesHoldersAllowList?: string[] | undefined",
+          "titlePrefix?: boolean | undefined",
           "tokenBudget?: number | undefined",
           "type?: string | undefined",
           "types?: string[] | undefined",

@@ -23,7 +23,7 @@ import type { Server } from 'node:net';
 import type { BrainEngine } from '../core/engine.ts';
 import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
-import { loadConfig } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import {
   CONTEXT_PACK_SERVER_BUDGET_MS,
   REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS,
@@ -42,6 +42,98 @@ import { resolveEntitiesToPointers, logDeliveredReflexPointers } from '../core/c
 import { lexicalArmsEnabled } from '../core/context/reflex.ts';
 import { VOLUNTEER_MAX_PAGES_CAP } from '../core/context/volunteer.ts';
 import { assembleTurnContext, TURN_CONTEXT_DEFAULT_MAX_BYTES, type TurnContextResult } from '../core/context/turn-context.ts';
+import { getCorrectionMode } from '../core/memory-moment/correction-mode.ts';
+import { observeCorrectionShadow } from '../core/memory-moment/shadow-observer.ts';
+
+interface TrackedShadowFlight {
+  engine: BrainEngine;
+  controller: AbortController;
+  settled: Promise<void>;
+}
+
+const pendingShadowFlights = new Set<TrackedShadowFlight>();
+const inFlightShadowByEngine = new WeakMap<BrainEngine, Set<string>>();
+const shuttingDownShadowEngines = new WeakSet<BrainEngine>();
+
+function tryAcquireShadowFlight(engine: BrainEngine, sourceId: string): AbortController | null {
+  if (shuttingDownShadowEngines.has(engine)) return null;
+  let active = inFlightShadowByEngine.get(engine);
+  if (!active) {
+    active = new Set<string>();
+    inFlightShadowByEngine.set(engine, active);
+  }
+  if (active.has(sourceId)) return null;
+  active.add(sourceId);
+  return new AbortController();
+}
+
+function trackShadowObservation(
+  engine: BrainEngine,
+  sourceId: string,
+  controller: AbortController,
+  run: (registerUnderlying: (p: Promise<unknown>) => void) => Promise<unknown>,
+): void {
+  const underlying: Promise<unknown>[] = [];
+  const registerUnderlying = (p: Promise<unknown>) => {
+    underlying.push(
+      p.then(
+        () => undefined,
+        () => undefined, // silent-read-ok: shadow DB settlement tracker never throws
+      ),
+    );
+  };
+  const settled = (async () => {
+    try {
+      await run(registerUnderlying);
+    } catch { // silent-read-ok: shadow observation is non-blocking best-effort telemetry
+    } finally {
+      if (underlying.length > 0) {
+        await Promise.allSettled(underlying);
+      }
+    }
+  })();
+  const flight: TrackedShadowFlight = { engine, controller, settled };
+  pendingShadowFlights.add(flight);
+  void settled.finally(() => {
+    pendingShadowFlights.delete(flight);
+    inFlightShadowByEngine.get(engine)?.delete(sourceId);
+  });
+}
+
+/** Await all currently tracked fire-and-forget shadow observations (and underlying DB scans) from turnContextWithBrief. */
+export async function drainPendingShadowObservations(engine?: BrainEngine): Promise<void> {
+  while (true) {
+    const matching = [...pendingShadowFlights].filter((f) => !engine || f.engine === engine);
+    if (matching.length === 0) break;
+    await Promise.allSettled(matching.map((f) => f.settled));
+  }
+}
+
+/**
+ * Fail-close new shadow launches for `engine` (or all engines when omitted), abort all
+ * matching in-flight observations, and wait (bounded) for both observation and underlying
+ * DB queries to settle before `engine.disconnect()`.
+ */
+export async function shutdownShadowObservations(timeoutMs = 500, engine?: BrainEngine): Promise<void> {
+  if (engine) shuttingDownShadowEngines.add(engine);
+  const matching = [...pendingShadowFlights].filter((f) => !engine || f.engine === engine);
+  for (const f of matching) {
+    f.controller.abort();
+  }
+  if (matching.length === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      drainPendingShadowObservations(engine),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.max(0, timeoutMs));
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 import { attachBrief, briefEnabled, BRIEF_MAX_BYTES, recordBriefDelivered, turnBrief, TURN_BRIEF_CUTOFF_MS, withBriefDeadline, type BriefClock } from '../core/context/proactive-brief.ts';
 
 const turnBriefClock = (now = Date.now()): BriefClock => ({ now, stopAt: now + TURN_BRIEF_CUTOFF_MS });
@@ -66,21 +158,31 @@ export interface ResolveIpcBinding {
 
 const NULL_BINDING: ResolveIpcBinding = { server: null, socketPath: null, close: () => {} };
 
-export function resolveServeIpcBudgets(
+function isRemotePostgresEngine(
   engine: Pick<BrainEngine, 'kind'> & { connectedDatabaseUrl?: string },
   cfg?: { engine?: 'postgres' | 'pglite' | 'rust'; database_url?: string } | null,
-): { turnContextBudgetMs: number; contextPackBudgetMs: number } {
-  let remotePg = false;
+): boolean {
   switch (engine.kind) {
     case 'postgres':
       // When the serve bound its socket via host cfg, match hook.ts's budget decision on that same cfg
       // so a mounted remote engine never outlasts a local-host hook's client timeout.
-      remotePg = cfg?.engine ? isRemotePostgresConfig(cfg) : isRemotePostgresUrl(engine.connectedDatabaseUrl ?? cfg?.database_url);
-      break;
+      return cfg?.engine ? isRemotePostgresConfig(cfg) : isRemotePostgresUrl(engine.connectedDatabaseUrl ?? cfg?.database_url);
     case 'pglite':
-    case 'rust': break;
-    default: { const unreachable: never = engine.kind; void unreachable; }
+    case 'rust':
+      return false;
+    default: {
+      const unreachable: never = engine.kind;
+      void unreachable;
+      return false;
+    }
   }
+}
+
+export function resolveServeIpcBudgets(
+  engine: Pick<BrainEngine, 'kind'> & { connectedDatabaseUrl?: string },
+  cfg?: { engine?: 'postgres' | 'pglite' | 'rust'; database_url?: string } | null,
+): { turnContextBudgetMs: number; contextPackBudgetMs: number } {
+  const remotePg = isRemotePostgresEngine(engine, cfg);
   return {
     turnContextBudgetMs: remotePg ? REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS : TURN_CONTEXT_SERVER_BUDGET_MS,
     contextPackBudgetMs: remotePg ? REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS : CONTEXT_PACK_SERVER_BUDGET_MS,
@@ -104,12 +206,16 @@ function defaultRebindDelayMs(): number {
  * leads the text. Off, this is the legacy assembly exactly. Always assembles
  * against the serve's OWN registered source [CX2-10].
  */
-export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock()): Promise<TurnContextResult> {
-  return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock));
+export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock(), turnBudgetMs?: number, startedAtMs?: number): Promise<TurnContextResult> {
+  const reqStartedAt = startedAtMs ?? Date.now();
+  return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock, turnBudgetMs, reqStartedAt));
 }
 
-async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock): Promise<TurnContextResult> {
+async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, turnBudgetMs?: number, reqStartedAt: number = Date.now()): Promise<TurnContextResult> {
   const briefOn = await briefEnabled(engine);
+  const innerDeadlineAt = typeof turnBudgetMs === 'number' && turnBudgetMs > 0
+    ? reqStartedAt + Math.max(50, turnBudgetMs - 100)
+    : undefined;
   const base = await assembleTurnContext(engine, {
     sourceId,
     window: req.window ?? [],
@@ -119,15 +225,60 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
     // Per-request config read: `gbrain serve` is long-running, and the
     // lexical-arms switch reverts a false-fire regression on the NEXT turn
     // (adversarial F3).
-    lexicalArms: lexicalArmsEnabled(loadConfig()),
+    lexicalArms: lexicalArmsEnabled(tryLoadConfig()),
+    ...(typeof req.project === 'string' && req.project.trim() ? { project: req.project.trim() } : {}),
+    ...(innerDeadlineAt !== undefined ? { deadlineAt: innerDeadlineAt } : {}),
   });
+  if (base.bounded_memory?.outcome === 'opaque_unknown') return base;
   const last = req.window?.at(-1);
   const prompt = last?.role === 'user' ? last.text : '';
-  if (!briefOn || !prompt.trim()) return base;
-  const brief = await withBriefDeadline(proactiveEligibility({ engine }, 'hook.user_prompt').then((eligibility) => turnBrief(engine, {
-    sourceId, prompt, sessionId: req.sessionId, priorContextText: req.priorContextText, eligibility, clock,
-  })), clock);
-  return attachBrief(base, brief);
+  const result = (!briefOn || !prompt.trim())
+    ? base
+    : attachBrief(
+        base,
+        await withBriefDeadline(
+          proactiveEligibility({ engine }, 'hook.user_prompt').then((eligibility) =>
+            turnBrief(engine, {
+              sourceId,
+              prompt,
+              sessionId: req.sessionId,
+              priorContextText: req.priorContextText,
+              eligibility,
+              clock,
+            }),
+          ),
+          clock,
+        ),
+      );
+  if (!shuttingDownShadowEngines.has(engine) && prompt.trim().length > 0) {
+    const isRemote = isRemotePostgresEngine(engine as BrainEngine & { connectedDatabaseUrl?: string });
+    const baseModeTimeout = isRemote ? 150 : 20;
+    const remainingMs = innerDeadlineAt !== undefined ? innerDeadlineAt - Date.now() : baseModeTimeout;
+    if (remainingMs > 5) {
+      const correctionMode = await getCorrectionMode(engine, { timeoutMs: Math.min(baseModeTimeout, remainingMs) });
+      if (correctionMode === 'shadow') {
+        const controller = tryAcquireShadowFlight(engine, sourceId);
+        if (controller) {
+          trackShadowObservation(engine, sourceId, controller, (onUnderlyingPromise) =>
+            withRequestConfigSnapshot(engine, () =>
+              observeCorrectionShadow(engine, {
+                sourceId,
+                prompt,
+                sessionId: req.sessionId,
+                project_id: typeof req.project === 'string' && req.project.trim() ? req.project.trim() : null,
+                remote: false,
+                preResolvedMode: 'shadow',
+                isRemoteEngine: isRemote,
+                signal: controller.signal,
+                onUnderlyingPromise,
+              }),
+            ),
+          );
+        }
+      }
+    }
+  }
+  return result;
 }
 
 /** A delivered block's brief: record its ids for the session, then log them. No-op without a brief. */
@@ -186,14 +337,17 @@ export async function bindResolveIpcForServe(
 ): Promise<ResolveIpcBinding> {
   let persistence: PersistenceIpcBinding | null = null;
   try {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
+    // The owner socket follows the brain the engine opened, which may be a mount (#5237).
+    const owner = residentPersistenceConfig(cfg);
+    const socketCfg = cfg ?? owner;
     // #5042: this serve's own source-keyed socket, plus the legacy URL-only
     // socket when it is free (older hooks and hooks naming no source).
     // #7612: a lean serve on Postgres binds its read socket alone, so it can
     // never hold either delegation-capable socket ahead of a read-write serve.
-    const readSocket = opts.lean ? resolveSocketPathForConfig(cfg, 'read', defaultSource) : null;
-    const resolveSocket = readSocket ?? resolveSocketPathForConfig(cfg, 'resolve', defaultSource);
-    const legacySocket = readSocket ?? resolveSocketPathForConfig(cfg);
+    const readSocket = opts.lean ? resolveSocketPathForConfig(socketCfg, 'read', defaultSource) : null;
+    const resolveSocket = readSocket ?? resolveSocketPathForConfig(socketCfg, 'resolve', defaultSource);
+    const legacySocket = readSocket ?? resolveSocketPathForConfig(socketCfg);
     if (!resolveSocket || !legacySocket) return NULL_BINDING;
 
     // #6573: a socket path the OS cannot bind (even after the per-user
@@ -203,9 +357,6 @@ export async function bindResolveIpcForServe(
       if (problem) process.stderr.write(`[resolve-ipc] ${ipcPathTooLongMessage(problem)}\n`);
       return problem !== null;
     };
-
-    // The owner socket follows the brain the engine opened, which may be a mount (#5237).
-    const owner = residentPersistenceConfig(cfg);
     // A Rust brain's serve owner publishes the same socket in its store directory (rust-engine/owner-ipc/), but only
     // once its engine reports persistence_journal: the provider runs SQL, which the Rust engine does not have yet.
     const rustOwner = (owner?.engine as string | undefined) === 'rust' && rustOwnerServesPersistence(engine.capabilities);
@@ -225,7 +376,7 @@ export async function bindResolveIpcForServe(
     // the secret-free resolve kind keeps working.
     let ipcSecret: string | undefined;
     try {
-      ipcSecret = ensureIpcSecretForConfig(cfg) ?? undefined;
+      ipcSecret = ensureIpcSecretForConfig(socketCfg) ?? undefined;
     } catch { /* turn_context disabled; resolve unaffected */ }
 
     // Serve-delegated sync kinds — built in their OWN try/catch so a
@@ -278,7 +429,7 @@ export async function bindResolveIpcForServe(
       }
     }
 
-    const { turnContextBudgetMs, contextPackBudgetMs } = resolveServeIpcBudgets(engine, cfg);
+    const { turnContextBudgetMs, contextPackBudgetMs } = resolveServeIpcBudgets(engine, socketCfg);
 
     const handlers: IpcHandlers = {
       // [CX2-10] Bound-source posture for BOTH kinds: the IPC layer
@@ -305,7 +456,7 @@ export async function bindResolveIpcForServe(
                 // config edit — a startup snapshot would freeze it until a
                 // serve restart. loadConfig is a file read (~1ms) inside the
                 // 400ms IPC budget.
-                lexicalArms: req.lexicalArms === false ? false : lexicalArmsEnabled(loadConfig()),
+                lexicalArms: req.lexicalArms === false ? false : lexicalArmsEnabled(tryLoadConfig()),
               },
             ),
           ),
@@ -314,16 +465,21 @@ export async function bindResolveIpcForServe(
       // [CX2-10] Always assembles against the server's OWN registered
       // source — cross-source requests are rejected in the IPC layer via
       // boundSourceId below, and the handler never honors a caller source.
-      turn_context: (req) =>
-        withRequestConfigSnapshot(engine, async () => {
+      turn_context: (req) => {
+        const reqStartedAt = Date.now();
+        return withRequestConfigSnapshot(engine, async () => {
           const rememberCallable = typeof opts.rememberCallable === 'function' ? opts.rememberCallable() : opts.rememberCallable ?? true;
-          const [context, pressure] = await Promise.all([
-            turnContextWithBrief(engine, defaultSource, req),
-            // Context-pressure gate for the harness hook (pressure.ts); a surface without remember never warns.
-            readPressureGate(engine, rememberCallable),
-          ]);
+          const pressurePromise = readPressureGate(engine, rememberCallable);
+          const context = await turnContextWithBrief(engine, defaultSource, req, turnBriefClock(), turnContextBudgetMs, reqStartedAt);
+          if (context.bounded_memory?.outcome === 'opaque_unknown') {
+            // silent-read-ok: discard in-flight pressure probe after opaque_unknown short-circuit
+            pressurePromise.catch(() => undefined);
+            return context;
+          }
+          const pressure = await pressurePromise;
           return { ...context, pressure };
-        }),
+        });
+      },
       // v0.45.7 ambient recall: boundary context pack. Extracted to
       // context-pack-handler.ts (directly testable against a real engine);
       // the runtime owns entity merge, banking, the since-cursor, and the

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 357445,
-    "stdoutSha256": "ca4f649c2824a0bcbf3d97974bc6a52b990403974ba1479dc8f32871a5b77004",
+    "stdoutBytes": 359203,
+    "stdoutSha256": "d2e4ae0428ba7ad33e9b1243b1956c4725595a08b93bcd3c51fb0d2c328f69f1",
     "toolNames": [
       "remember",
       "entity",
@@ -105,6 +105,7 @@
       "reveal_secret",
       "check_claims",
       "correct",
+      "correct_explain",
       "policy_check",
       "agent_policy",
       "policy_snapshot",
@@ -5180,6 +5181,53 @@
         "scope": "write"
       },
       {
+        "description": "Local-only diagnostic showing active scoped owner corrections, personal tenancy posture, and recent shadow telemetry counters.",
+        "idempotent": true,
+        "local_only": true,
+        "mutating": false,
+        "name": "correct_explain",
+        "parameters": {
+          "action_class": "string?",
+          "entity_slug": "string?",
+          "limit": "number?",
+          "project_id": "string?",
+          "room_key": "string?",
+          "source_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "action_class": {
+              "description": "Optional action class filter.",
+              "type": "string"
+            },
+            "entity_slug": {
+              "description": "Optional entity slug filter.",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Max recent heartbeat entries to summarize (default 200).",
+              "type": "number"
+            },
+            "project_id": {
+              "description": "Optional project filter.",
+              "type": "string"
+            },
+            "room_key": {
+              "description": "Optional room key filter.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Source id (default: bound source).",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
         "description": "Before an outside action for the user (send, spend, delete, sign up, call, publish), ask if their agent policy allows it: allow, ask, deny or none. Ask the user first when requires_approval is true. To hold a spend, call policy_reserve.",
         "idempotent": true,
         "local_only": false,
@@ -7589,7 +7637,8 @@
           "term": "string?",
           "tool": "string?",
           "until": "string?",
-          "view": "string?"
+          "view": "string?",
+          "voice_ref": "string?"
         },
         "required_scopes": [],
         "schema": {
@@ -7701,6 +7750,10 @@
                 "recurrence",
                 "event"
               ],
+              "type": "string"
+            },
+            "voice_ref": {
+              "description": "Filter by exact canonical opaque voice reference (voice:v1:<64-hex>; zero raw audio or transcript transfer).",
               "type": "string"
             }
           },
@@ -8655,6 +8708,7 @@
           "min_trust": "string?",
           "prefer_source_id": "string?",
           "profile": "boolean?",
+          "project": "string?",
           "session_id": "string?",
           "since": "string?",
           "source_id": "string?"
@@ -8744,6 +8798,10 @@
             "profile": {
               "description": "true: add your own profile (facets, constraints, relationships, preferences).",
               "type": "boolean"
+            },
+            "project": {
+              "description": "Authorized project scope for project-scoped bounded memory items.",
+              "type": "string"
             },
             "session_id": {
               "description": "Opaque session id.",
