@@ -58,7 +58,7 @@ import {
   stopEpisodes,
 } from './service.ts';
 import type { EpisodeEvent, EpisodeInput, EpisodePolicy, EpisodeQuery } from './types.ts';
-import { defaultTerms, failure, sanitizeEvent, scopeOf, token } from './validate.ts';
+import { defaultTerms, digest, failure, parsePolicy, sanitizeEvent, scopeOf, token } from './validate.ts';
 
 export const PERSONAL_EPISODES_ENABLED_KEY = 'episodes.personal_default.enabled';
 export const PERSONAL_EPISODES_SOURCE_KEY = 'episodes.personal_default.source';
@@ -83,6 +83,32 @@ export const PERSONAL_EPISODES_DICTIONARY: readonly string[] = [
   'regression',
   'local-attempt',
   'local-fix',
+  'gbrain-cli',
+  'gbrain-hook',
+  'gbrain-archive',
+  'warm-cli',
+  'cold-cli',
+  'turn_context',
+  'context_pack',
+  'transcript_archive',
+  'voice_turn',
+  'opencode',
+  'hermes',
+  'query',
+  'search',
+  'get_page',
+  'put_page',
+  'entity',
+  'remember',
+  'correct',
+  'forget_fact',
+  'list_pages',
+  'find_pages',
+  'get_backlinks',
+  'get_timeline',
+  'find_conflicts',
+  'entity_timeline',
+  'recall',
 ];
 
 const ON = new Set(['1', 'true', 'on', 'yes']);
@@ -405,10 +431,84 @@ function isUnsafeExistingSource(existingSource: AdmissionSourceSafetyFields, sou
     || existingSource.role !== null;
 }
 
+/** Fail-closed process brain ID resolver for live runtime hooks. */
+export function resolveLiveHookBrainId(explicitBrainId?: string | null): string | null {
+  try {
+    return resolveActiveBrainId(explicitBrainId);
+  } catch { // silent-read-ok: invalid/unresolvable brain id fails closed to null
+    return null;
+  }
+}
+
+/**
+ * Read-only check returning the active personal-default enrollment's watermark
+ * timestamp when already enrolled on an eligible personal host brain, or null.
+ * Used by live archive linkage so archiving never retroactively enrolls or
+ * backfills pre-enrollment conversations.
+ */
+export async function activePersonalDefaultEnrollmentWatermark(
+  engine: BrainEngine,
+  opts: PersonalEpisodesEligibilityOpts = {},
+): Promise<{ source_id: string; project: string; enrolled_at: string } | null> {
+  const eligibility = await resolvePersonalEpisodesEligibility(engine, opts);
+  if (!eligibility.eligible) return null;
+  const scopeCfg = await resolvePersonalEpisodesScopeConfig(engine);
+  if (!scopeCfg) return null;
+  try {
+    await requireOwner(engine);
+    return await episodeTransaction(engine, async (store) => {
+      const existing = await store.enrollment(scopeCfg.source_id);
+      if (
+        !existing
+        || existing.mode !== 'enabled'
+        || existing.project !== scopeCfg.project
+        || existing.state.personal_default !== true
+        || existing.state.readers.length > 0
+      ) {
+        return null;
+      }
+      return {
+        source_id: existing.source_id,
+        project: existing.project,
+        enrolled_at: existing.state.enrolled,
+      };
+    });
+  } catch { // silent-read-ok: fail closed to null when enrollment state cannot be read
+    return null;
+  }
+}
+
 /**
  * Read-only check used by `episodesDue` so maintenance knows when an eligible
  * personal host brain still needs its initial private-by-default enrollment.
  */
+/**
+ * True strictly when the local policy file exists, parses cleanly, lags behind
+ * `existing.policy_hash`, AND patching only its retention fields to the DB's
+ * committed retention values reproduces `existing.policy_hash` (a post-COMMIT /
+ * pre-rename crash). Tampered, corrupt, or missing policy files return false so
+ * maintenance does not spin on unrecoverable files and read paths degrade cleanly.
+ */
+async function personalDefaultPolicyNeedsHeal(existing: {
+  epoch: string;
+  policy_hash: string;
+  state: { retention: number; retained_events?: number };
+}): Promise<boolean> {
+  try {
+    const currentPolicy = await localPolicy(existing.epoch);
+    const currentHash = digest(JSON.stringify(currentPolicy));
+    if (currentHash === existing.policy_hash) return false;
+    const committedPolicy = parsePolicy({
+      ...currentPolicy,
+      retention_days: existing.state.retention,
+      retained_events: existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS,
+    });
+    return digest(JSON.stringify(committedPolicy)) === existing.policy_hash;
+  } catch { // silent-read-ok: missing/corrupt policy file is not healable by retention reconcile
+    return false;
+  }
+}
+
 export async function needsPersonalDefaultEpisodesEnrollment(
   engine: BrainEngine,
   opts: PersonalEpisodesEligibilityOpts = {},
@@ -421,24 +521,28 @@ export async function needsPersonalDefaultEpisodesEnrollment(
     await requireOwner(engine);
     const existingSource = await engine.readAdmissionSource(scopeCfg.source_id);
     if (!existingSource || isUnsafeExistingSource(existingSource, scopeCfg.source_id)) return false;
-    const needsWork = await episodeTransaction(engine, async (store) => {
-      const existing = await store.enrollment(scopeCfg.source_id);
-      if (existing) {
-        return (
-          existing.mode === 'enabled'
-          && existing.project === scopeCfg.project
-          && existing.state.personal_default === true
-          && existing.state.readers.length === 0
-          && (
-            existing.state.retention !== scopeCfg.retention_days
-            || (existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS) !== scopeCfg.retained_events
-          )
-        );
-      }
-      if (scopeCfg.source_id === PERSONAL_EPISODES_DEFAULT_SOURCE) return true;
-      return !(await store.sourceHasAnyPages(scopeCfg.source_id));
+    const { existing, needsEnroll } = await episodeTransaction(engine, async (store) => {
+      const row = await store.enrollment(scopeCfg.source_id);
+      if (row) return { existing: row, needsEnroll: false };
+      if (scopeCfg.source_id === PERSONAL_EPISODES_DEFAULT_SOURCE) return { existing: undefined, needsEnroll: true };
+      return { existing: undefined, needsEnroll: !(await store.sourceHasAnyPages(scopeCfg.source_id)) };
     });
-    return needsWork;
+    if (!existing) return needsEnroll;
+    if (
+      existing.mode !== 'enabled'
+      || existing.project !== scopeCfg.project
+      || existing.state.personal_default !== true
+      || existing.state.readers.length > 0
+    ) {
+      return false;
+    }
+    if (
+      existing.state.retention !== scopeCfg.retention_days
+      || (existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS) !== scopeCfg.retained_events
+    ) {
+      return true;
+    }
+    return await personalDefaultPolicyNeedsHeal(existing);
   } catch { // silent-read-ok: fail closed to false when enrollment state or owner status cannot be read
     return false;
   }
@@ -510,10 +614,10 @@ export async function ensurePersonalDefaultEpisodesEnrollment(
         eligibility,
       };
     }
-    if (
+    const retentionDrift =
       existing.state.retention !== scopeCfg.retention_days
-      || (existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS) !== scopeCfg.retained_events
-    ) {
+      || (existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS) !== scopeCfg.retained_events;
+    if (retentionDrift || await personalDefaultPolicyNeedsHeal(existing)) {
       await reconcilePersonalDefaultPolicyRetention(
         engine,
         { source_id: existing.source_id, project: existing.project },
@@ -694,7 +798,7 @@ export async function recordPersonalEpisodeEvents(
     project: ensured.project,
     room: PERSONAL_EPISODES_ROOM,
   };
-  const dictionary = [...new Set([...defaultTerms, ...enrolledTerms, ...(ensured.created ? (opts.dictionary ?? []) : [])])];
+  const dictionary = [...new Set([...defaultTerms, ...PERSONAL_EPISODES_DICTIONARY, ...enrolledTerms, ...(ensured.created ? (opts.dictionary ?? []) : [])])];
   const input: EpisodeInput = {
     id: PERSONAL_EPISODES_STREAM_ID,
     origin: 'portable',

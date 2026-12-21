@@ -42,7 +42,9 @@ import { resolveEntitiesToPointers, logDeliveredReflexPointers } from '../core/c
 import { lexicalArmsEnabled } from '../core/context/reflex.ts';
 import { VOLUNTEER_MAX_PAGES_CAP } from '../core/context/volunteer.ts';
 import { assembleTurnContext, TURN_CONTEXT_DEFAULT_MAX_BYTES, type TurnContextResult } from '../core/context/turn-context.ts';
+import { recordLiveTurnContextEpisodeFireAndForget } from '../core/episodes/live-hooks.ts';
 import { getCorrectionMode } from '../core/memory-moment/correction-mode.ts';
+import { classifyOpenClawSessionKeyClass } from '../core/context/session-scope.ts';
 import { observeCorrectionShadow } from '../core/memory-moment/shadow-observer.ts';
 
 interface TrackedShadowFlight {
@@ -211,16 +213,27 @@ export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req:
   return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock, turnBudgetMs, reqStartedAt));
 }
 
+function structuredSessionKeyFromId(sessionId: string | undefined): string | null {
+  const trimmed = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!trimmed) return null;
+  if (trimmed.includes(':') || classifyOpenClawSessionKeyClass(trimmed) !== 'unknown') {
+    return trimmed;
+  }
+  return null;
+}
+
 async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, turnBudgetMs?: number, reqStartedAt: number = Date.now()): Promise<TurnContextResult> {
   const briefOn = await briefEnabled(engine);
   const innerDeadlineAt = typeof turnBudgetMs === 'number' && turnBudgetMs > 0
     ? reqStartedAt + Math.max(50, turnBudgetMs - 100)
     : undefined;
+  const structuredKey = structuredSessionKeyFromId(req.sessionId);
   const base = await assembleTurnContext(engine, {
     sourceId,
     window: req.window ?? [],
     priorContextText: req.priorContextText,
     sessionId: req.sessionId,
+    ownerSession: { remote: false, ...(structuredKey ? { sessionKey: structuredKey } : {}) },
     maxBytes: briefOn ? Math.max(1024, (req.maxBytes ?? TURN_CONTEXT_DEFAULT_MAX_BYTES) - BRIEF_MAX_BYTES - 2) : req.maxBytes,
     // Per-request config read: `gbrain serve` is long-running, and the
     // lexical-arms switch reverts a false-fire regression on the NEXT turn
@@ -265,6 +278,7 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
                 sourceId,
                 prompt,
                 sessionId: req.sessionId,
+                ...(structuredKey ? { sessionKey: structuredKey } : {}),
                 project_id: typeof req.project === 'string' && req.project.trim() ? req.project.trim() : null,
                 remote: false,
                 preResolvedMode: 'shadow',
@@ -494,7 +508,7 @@ export async function bindResolveIpcForServe(
       ...syncHandlers,
       ...sweepHandlers,
       // GST-4183 3c-B: the harness policy hook's authoritative answer; a lean (read-only) serve cannot hold budgets.
-      ...(opts.lean ? {} : { policy_hook: async (req: Parameters<NonNullable<IpcHandlers['policy_hook']>>[0]) => (await import('../core/policy/hook-serve.ts')).policyHookOnServe(engine, cfg, req) }),
+      ...(opts.lean ? {} : { policy_hook: async (req: Parameters<NonNullable<IpcHandlers['policy_hook']>>[0]) => (await import('../core/policy/hook-serve.ts')).policyHookOnServe(engine, cfg, req, new Date(), defaultSource) }),
     };
     const publisher = opts.lean ? null : (await import('../core/policy/served.ts')).startServedPublisher(engine, { config: cfg });
     const serverOpts: IpcServerOpts = {
@@ -525,8 +539,30 @@ export async function bindResolveIpcForServe(
       onTurnContextDelivered: (result, req) => {
         logTurnContextDeliveryFireAndForget(engine, result, req);
         briefDelivered(engine, defaultSource, result, req.sessionId);
+        if (!opts.lean) {
+          recordLiveTurnContextEpisodeFireAndForget({
+            engine,
+            remote: false,
+            kind: 'turn_context',
+            channel: req.channel,
+            sessionId: req.sessionId,
+            deliveredCount: (result.volunteered?.length ?? 0) + (result.pointers?.length ?? 0),
+          });
+        }
       },
-      onContextPackDelivered: (result, req) => briefDelivered(engine, defaultSource, result, req.sessionId),
+      onContextPackDelivered: (result, req) => {
+        briefDelivered(engine, defaultSource, result, req.sessionId);
+        if (!opts.lean) {
+          recordLiveTurnContextEpisodeFireAndForget({
+            engine,
+            remote: false,
+            kind: 'context_pack',
+            channel: 'gbrain-hook',
+            sessionId: req.sessionId,
+            deliveredCount: result.brief?.items.length ?? 0,
+          });
+        }
+      },
       boundSourceId: defaultSource,
       secret: ipcSecret,
       turnContextBudgetMs,

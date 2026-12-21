@@ -745,6 +745,114 @@
     {
       "handlers": [
         "requireAdmin",
+        "continuityLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/tasks",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "continuityLimit",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/continuity/tasks/:task_id",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "continuityLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/tasks/:task_id/lease",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "continuityLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/task_correct",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "continuityLimit",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/continuity/worker_context",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "continuityLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/action_propose",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "continuityLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/action_approve",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "continuityLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/action_claim_execute",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "continuityLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/action_confirm",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "continuityLimit",
+        "guardContinuityMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/continuity/task_complete",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
         "express.json()",
         "<inline>"
       ],
