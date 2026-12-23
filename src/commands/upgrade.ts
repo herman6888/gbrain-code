@@ -995,16 +995,19 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
       report.schema = 'skipped_thin_client';
     } else if (cfgSchema) {
       const engine = await createEngine(toCfgSchema(cfgSchema));
+      (await import('../core/published-config.ts')).FILE_CONFIG_BY_ENGINE.set(engine, cfgSchema);
       try {
         await engine.connect(toCfgSchema(cfgSchema));
         await assertNotForeignDatabase(engine, { source: getDbUrlSource() });
         await engine.initSchema({ ifNeeded: true });
         console.log('  Schema up to date.');
         report.schema = 'up_to_date';
+        await (await import('../core/postgres-engine/vector-halfvec-upgrade.ts')).advancePendingHalfvecOnUpgrade(engine, json, cfgSchema);
 
         // v0.32.3 search-lite mode banner (one-shot, `search.mode_upgrade_notice_shown`).
         await printSearchModeUpgradeBanner(engine, { json });
 
+        for (const id of await (await import('../core/backup/restored-sources.ts')).putBackSkillsSettings(engine).catch(() => [])) console.error(`Put back the settings of the skills source ${id}, which an earlier backup restore had dropped.`); // #13602: best effort; doctor names one that stays (shared_skills_sources)
         // #5876: auto_chronicle now defaults on; one-shot [AGENT] cost + opt-out notice, best-effort.
         await (await import('../core/chronicle/upgrade-notice.ts')).printAutoChronicleUpgradeNotice(engine);
         await (await import('../core/feedback/upgrade-notice.ts')).printRetrievalFeedbackUpgradeNotice(engine);
