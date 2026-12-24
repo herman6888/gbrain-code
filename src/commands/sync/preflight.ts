@@ -44,6 +44,7 @@ import {
   DEFAULT_SOURCE_ID,
   resolveSlugForPath,
   isSyncable,
+  excludeGlobs,
   matchesAnyGlob,
   unsyncableReason,
   isPoisonedPath,
@@ -73,7 +74,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const repo = await resolveSyncRepo(engine, opts);
   if ('done' in repo) return repo;
   const { company, repoPath, syncActivePack, gitContextRoot, syncScopeRoot, syncScopeRelPath, scoped, anchorPath, slugRootMode } = repo;
-  const fullSyncRoots = { gitContextRoot, syncScopeRoot, anchorPath, slugRootMode };
+  const fullSyncRoots = { gitContextRoot, syncScopeRoot, anchorPath, slugRootMode, syncActivePack };
 
   const head = await pullAndResolveHead(engine, opts, company, repoPath, gitContextRoot);
   if ('done' in head) return head;
@@ -883,14 +884,8 @@ async function applyPersistedScopeConfig(engine: BrainEngine, opts: SyncOpts): P
   // ever revisits them.
   try {
     const stored = await engine.getConfig('sync.exclude');
-    const storedPatterns = (stored ?? '')
-      .split(/[\n,]/)
-      .map(p => p.trim())
-      .filter(Boolean)
-      .map(p => (p.endsWith('/') ? `${p}**` : p));
-    if (storedPatterns.length > 0) {
-      opts = { ...opts, exclude: [...new Set([...(opts.exclude ?? []), ...storedPatterns])] };
-    }
+    const exclude = excludeGlobs(stored, opts.exclude);
+    if (exclude.length > 0) opts = { ...opts, exclude };
   } catch { /* config unreadable — never break a sync over the scope read */ }
 
   // #4901: the WAIVER's persisted twin, read exactly like `sync.exclude` above
@@ -1138,7 +1133,7 @@ async function computeFilteredDelta(
     lastCommit: string;
     headCommit: string;
     pin: string;
-    fullSyncRoots: { gitContextRoot: string; syncScopeRoot: string; anchorPath: string; slugRootMode: SlugRootMode };
+    fullSyncRoots: Parameters<typeof performFullSync>[1];
     importWorkingTree: boolean;
     workingTreeManifest: ConfirmedManifest;
     workingTreeBytes: BytePaths;
