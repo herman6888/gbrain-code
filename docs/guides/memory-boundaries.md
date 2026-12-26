@@ -415,7 +415,9 @@ It works on every provider; on a local one that bills nothing the printed N is
 $0.01 and the run costs nothing. A run stopped by its cap, or interrupted,
 keeps every vector it wrote: the page it was on is no longer held and the stale
 sweep finishes it under its new allowance, and pages it never reached stay
-held for the next approval. `--yes` never approves a held page. An approval is
+held for the next approval. `gbrain embed --held --source <id> --yes` approves
+the listed pages without an amount from you: it prints N and uses it. `--yes` on
+`--slugs` never approves a held page. An approval is
 refused, with every hold and cap unchanged, when embeddings are unavailable
 (disabled, no provider credentials) or the paid model has no price.
 
@@ -552,7 +554,10 @@ The agent tries `gbrain restore notes/plan`, and if the page is already gone it
 runs `gbrain pages kept notes/plan` and brings the copy back.
 
 `gbrain delete` hides a page. For 72 hours (`purge.retention_hours`),
-`gbrain restore <slug>` undoes that. After that the nightly cleanup erases the
+`gbrain restore <slug>` undoes that: the page is what it was, with its text, facts,
+trust, private mark, tags and links. If another file is at the page's path, often an
+older one from Git, the restore changes nothing and says how many lines and saved facts
+that file lacks. Move the file out of the folder and run the restore again. After that the nightly cleanup erases the
 page, and keeps a copy first:
 
 - `gbrain pages kept` lists the copies, and `gbrain pages kept show <id>` prints one.
@@ -561,9 +566,10 @@ page, and keeps a copy first:
   overwritten: add `--to <new slug>`.
 - `gbrain pages kept erase <id>` deletes a copy for good.
 
-**Links, facts and older versions don't come back by themselves yet,** and neither do
-takes and timeline entries that others couldn't see. They are in the copy:
-`gbrain pages kept show <id> --json`. Originals of secrets that gbrain sealed
+The facts and links written in its text come back with it. **Links from other pages, facts
+that aren't in its text and older versions don't come back by themselves yet,** and neither do
+takes and timeline entries that others couldn't see. The command counts what stayed behind;
+it is in the copy: `gbrain pages kept show <id> --json`. Originals of secrets that gbrain sealed
 aren't copied.
 
 A page never comes back more open than it was. If a folder rule or the page it was
@@ -678,11 +684,21 @@ What one purge does, in one transaction:
   could never read the purged fact, so a member who saves matching text learns
   that a purge exists.
 
-On a terminal the CLI prints the dry-run receipt and asks you to type the
-fact's 8-character token. Without a terminal it needs `--yes` and
-`--request-id` with the `--expected-revision` that the dry run printed. Without
-that revision, or if anything changed since, the purge deletes nothing, prints
-the preview with the full command and exits 3.
+**The dry run lists everything the purge would delete.** "The same claim"
+ignores capitals and punctuation, so purging `Clock drift was -5ms` also
+deletes `Clock drift was 5ms`. Under "Would delete", a fact with the same text
+says so and one that differs is printed in full, with its date and page row; the
+pages it would edit follow. Matching rows in those pages' saved versions go too
+and are only counted, and so are uploads in progress that hold the text. A timeline
+row linked to the fact is listed with its page, date and text.
+
+On a terminal the CLI prints that dry run and asks you to type the fact's
+8-character token. Without a terminal it needs `--yes` and `--request-id` with
+the `--expected-revision` that the dry run printed; the dry run prints the whole
+command, with `--brain` and `--source`. Without that revision, if anything it
+would delete changed since, or if it is another brain, the purge deletes
+nothing, prints the new preview with the full command and exits 3: show it to
+the user and ask again.
 Repeating the command with the same request id returns what `--status` returns for
 it, with the same exit code, and deletes nothing more; other input with that id is
 refused.

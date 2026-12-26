@@ -58,7 +58,7 @@ const EXTRA_FLAGS: Record<string, string[]> = {
   'reindex-search-vector': ['--yes'],
   // Deferred persistence routing reaches runForget in recall.ts two levels deep;
   // `forget --purge` hands off from there to src/commands/forget-purge.ts.
-  forget: ['--reason', '--request-id', '--purge', '--dry-run', '--yes', '--match', '--status', '--vacuum', '--all-subjects'],
+  forget: ['--reason', '--request-id', '--purge', '--dry-run', '--yes', '--expected-revision', '--match', '--status', '--vacuum', '--all-subjects'],
   // sources add reads the meetings and slack options as bare names in src/commands/sources-lifecycle-args.ts (its valued set).
   sources: ['--provider', '--transcript', '--lookback-days', '--sync-interval-min', '--record', '--visibility', '--channels', '--timezone', '--max-requests', '--skip'],
   // transcripts archive setup-import (setup's history import) parses its flags in src/commands/transcripts-archive-setup-import.ts (two levels deep).
@@ -439,7 +439,7 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
   // standalone literal (`includes('--dry-run')`, `has('--dry-run')`,
   // `=== '--dry-run'`). Prose bleed embeds the flag inside a longer string, so
   // it never has quotes on both sides of the bare flag.
-  const SAFETY_FLAGS = new Set(['--dry-run', '--allow-noncanonical-root']);
+  const SAFETY_FLAGS = new Set(['--dry-run', '--allow-noncanonical-root', '--retry-paused']);
   // Reindex scope/mode flags can bleed through upgrade's imported modules even
   // though upgrade does not forward them. Require direct consumption on the
   // affected dispatch surfaces so callers never get silently ignored selectors.

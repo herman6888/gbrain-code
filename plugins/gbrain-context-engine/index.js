@@ -948,11 +948,12 @@ function isRustNext(config) {
 }
 
 // src/core/degraded-marker.ts
-var DEGRADED_STATE, DEGRADED_ON_RECOVER, DEGRADED_LAST_ERROR;
+var DEGRADED_STATE, DEGRADED_ON_RECOVER, DEGRADED_LAST_ERROR, DEGRADED_REOPEN;
 var init_degraded_marker = __esm(() => {
   DEGRADED_STATE = Symbol.for("gbrain.degraded.state");
   DEGRADED_ON_RECOVER = Symbol.for("gbrain.degraded.onRecover");
   DEGRADED_LAST_ERROR = Symbol.for("gbrain.degraded.lastError");
+  DEGRADED_REOPEN = Symbol.for("gbrain.degraded.reopen");
 });
 
 // src/core/engine-root.ts
@@ -1819,7 +1820,7 @@ function refuse(scope) {
   scope.expired = true;
   throw new StatementDeadlineError(Date.now() - scope.startedAt);
 }
-var CONFIG_VALUES_SQL = 'SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C"';
+var PAID_CALLS_OFF_KEY = "mcp.paid_calls_off", CONFIG_VALUES_SQL = 'SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C"';
 var init_config_values = __esm(() => {
   init_read_deadline();
   init_statement_deadline();
@@ -6768,12 +6769,12 @@ function derivationPrivateSql(alias) {
 function folderRestrictedSql(alias) {
   return `(${alias}.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(${alias}.source_id, ${alias}.slug) OR (SELECT gbrain_access_state_unreadable()) OR NOT ${ACCESS_TABLES_READABLE_SQL})`;
 }
-function pageReadsToReadersOfSql(p, t, requireLabelledMatch = true, prospective = false, skipOwnerOnly = false) {
+function pageReadsToReadersOfSql(p, t, requireLabelledMatch = true, prospective = false, skipOwnerOnly = false, privateWithinPrivate = false) {
   const unlabelled = (a) => `(${a}.page_readers IS NULL AND NOT ${namesReadersSql(a)} AND ${a}.folder_rule_ids IS NULL)`;
   const readersWithin = `(${p}.page_readers IS NOT NULL AND ${t}.page_readers IS NOT NULL AND ${t}.page_readers <@ ${p}.page_readers)`;
   const rulesWithin = requireLabelledMatch ? `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND ${p}.folder_rule_ids <@ ${t}.folder_rule_ids)` : `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND (${p}.folder_rule_ids <@ ${t}.folder_rule_ids OR NOT EXISTS (SELECT 1 FROM unnest(${p}.folder_rule_ids) AS pr_rid(id) WHERE NOT (pr_rid.id = ANY(${t}.folder_rule_ids)) AND NOT EXISTS (SELECT 1 FROM access_rules pr_rp JOIN access_rules pr_rt ON pr_rt.source_id = ${t}.source_id AND (${t}.source_id || ':' || pr_rt.rule_id) = ANY(${t}.folder_rule_ids) WHERE pr_rp.source_id = ${p}.source_id AND (${p}.source_id || ':' || pr_rp.rule_id) = pr_rid.id AND (NOT pr_rp.covers_derived OR pr_rt.covers_derived) AND pr_rt.readable_by <@ pr_rp.readable_by))))`;
   const labelled = requireLabelledMatch ? ` AND (${unlabelled(t)} OR (${t}.page_readers IS NOT NULL AND ${readersWithin}) OR (${t}.page_readers IS NULL AND NOT ${namesReadersSql(t)} AND ${rulesWithin}))` : "";
-  return `(${p}.id = ${t}.id OR (${privacyPartSql(p)} AND ${originAllowedSql(p)}
+  return `(${p}.id = ${t}.id OR ((${privacyPartSql(p)}${privateWithinPrivate ? ` OR (COALESCE(${t}.frontmatter->>'visibility', '') = 'private' AND (NOT (${p}.frontmatter ? 'pinned_question') OR ${t}.frontmatter ? 'pinned_question'))` : ""}) AND ${originAllowedSql(p)}
     AND ((${p}.page_readers IS NULL AND NOT ${namesReadersSql(p)}) OR ${readersWithin})
     AND (${p}.folder_rule_ids IS NULL OR ${rulesWithin})${labelled}
     AND NOT gbrain_access_pending_covers(${p}.source_id, ${p}.slug) AND NOT (SELECT gbrain_access_state_unreadable()) AND ${ACCESS_TABLES_READABLE_SQL}${skipOwnerOnly ? "" : `
@@ -6839,7 +6840,8 @@ async function readRemotePolicyNow(engine) {
       SERVES_DERIVED_KEY,
       SERVES_SINCE_KEY,
       REQUESTER_SCOPE_ENFORCE_KEY,
-      SCHEMA_VERSION_KEY
+      SCHEMA_VERSION_KEY,
+      PAID_CALLS_OFF_KEY
     ]);
     return remotePolicyFrom(Object.fromEntries(rows.map((r) => [r.key, r.value])));
   } catch {
@@ -6861,7 +6863,8 @@ function remotePolicyFrom(config) {
     ownerReadsRestricted: config[OWNER_READS_RESTRICTED_KEY]?.trim() === "1",
     membersReadLineage: config[MEMBERS_READ_LINEAGE_KEY]?.trim() === "1",
     serves: servesPolicyFrom(config),
-    ...Number.isFinite(schemaVersion) ? { schemaVersion } : {}
+    ...Number.isFinite(schemaVersion) ? { schemaVersion } : {},
+    paidCallsOff: config[PAID_CALLS_OFF_KEY] ?? null
   };
 }
 var REMOTE_PRIVATE_PAGES_KEY = "search.remote_private_pages", OWNER_MEMBER_KEY = "access.owner_member", OWNER_READS_RESTRICTED_KEY = "access.owner_reads_restricted", MEMBERS_READ_LINEAGE_KEY = "access.members_read_lineage", textArraySql = (values) => values.length ? `ARRAY[${values.map((v) => `'${v}'`).join(", ")}]::text[]` : "ARRAY[]::text[]", callerAccessStore, appliesRemoteReadPolicy = (remote) => remote !== false || callerAccessStore.getStore()?.applyRemoteReadPolicy === true, CONCEPT_INPUTS_PRIVATE_SINCE = 311, PRIVACY_ALIASES, WeakObjectSet, honorAliasEngines, aliasOptOutEngines, degradedRecoveryWatched, embeddedPolicy, cache, exposeEngines, strictEngines, ACCESS_RESTRICTIONS_KEY = "access.restrictions_present", SERVES_KEY = "access.serves", SERVES_DERIVED_KEY = "access.serves_derived", SERVES_SINCE_KEY = "access.serves_since", REQUESTER_SCOPE_ENFORCE_KEY = "access.requester_scope_enforce", SCHEMA_VERSION_KEY = "version";
@@ -6995,6 +6998,13 @@ var init_config_runtime_keys = __esm(() => {
     "cycle.propose_takes.budget_usd",
     "cycle.grade_takes.budget_usd",
     "cycle.calibration_profile.budget_usd",
+    "maintenance.embed",
+    "cycle.grade_takes.enabled",
+    "cycle.calibration_profile.enabled",
+    "cycle.standing_questions.refresh",
+    "cycle.extract_atoms.enabled",
+    "cycle.synthesize_concepts.enabled",
+    "dream.triage.enabled",
     "cycle.grade_takes.auto_resolve.enabled",
     "embedding_image_ocr_max_images",
     "embedding_image_ocr_max_usd",
@@ -7018,6 +7028,7 @@ var init_config_runtime_keys = __esm(() => {
     "sources.refresh_drain_wait_ms",
     "sources.refresh_publish_diverged",
     "serve.vector_prewarm",
+    "mcp.paid_calls_off",
     "mcp.stdio_member",
     "persistence.adopt_quiet_ms",
     "persistence.fast_import_ahead",
@@ -8644,7 +8655,7 @@ function isMissingSchemaObject(error, kind, names) {
   const identifier = match?.[1] ?? match?.[2];
   return identifier !== undefined && wanted.has(identifier.split(".").pop());
 }
-var storedSlugScope, ATOMS_SCAN_HASH_KEY = "atoms_scan_hash", HASH_EPHEMERAL_FRONTMATTER_KEYS, _warnedKeys;
+var storedSlugScope, ATOMS_SCAN_HASH_KEY = "atoms_scan_hash", HASH_EPHEMERAL_FRONTMATTER_KEYS, _warnedKeys, _warnedLast;
 var init_utils = __esm(() => {
   init_quarantine();
   init_embed_skip();
@@ -8661,6 +8672,7 @@ var init_utils = __esm(() => {
     "trust_tier"
   ];
   _warnedKeys = new Set;
+  _warnedLast = new Map;
 });
 
 // src/core/guests/note.ts
@@ -9188,6 +9200,12 @@ var init_entity_salience = __esm(() => {
 var init_defaults = () => {};
 
 // src/core/embedded-engine.ts
+function recordOf(engine) {
+  return records.get(engineKey(engine));
+}
+function isEmbeddedEngine(engine) {
+  return recordOf(engine) !== undefined;
+}
 function processHoldsEmbeddedEngines() {
   return openEmbeddedEngines > 0;
 }
@@ -9392,10 +9410,20 @@ var init_activation = __esm(() => {
 // src/core/model-id.ts
 var init_model_id = () => {};
 
+// src/core/spend-hook/setting.ts
+import { AsyncLocalStorage as AsyncLocalStorage7 } from "node:async_hooks";
+var SPEND_HOOK_RETRY_MS, runs;
+var init_setting = __esm(() => {
+  init_config();
+  SPEND_HOOK_RETRY_MS = 60 * 60 * 1000;
+  runs = new AsyncLocalStorage7;
+});
+
 // src/core/ai/errors.ts
 var CONTENT_POLICY_400_CODES, PER_ITEM_HTTP_STATUSES, BILLING_ERROR_CODES, UNBILLED_REJECTION_PROVIDERS;
 var init_errors = __esm(() => {
   init_model_id();
+  init_setting();
   CONTENT_POLICY_400_CODES = new Set(["invalid_prompt", "content_policy_violation", "content_filter", "ResponsibleAIPolicyViolation"]);
   PER_ITEM_HTTP_STATUSES = new Set([400, 408, 413, 422]);
   BILLING_ERROR_CODES = new Set(["insufficient_quota", "credit_balance_exhausted", "billing_not_active"]);
@@ -9737,6 +9765,9 @@ var init_errors2 = __esm(() => {
 });
 
 // src/core/sql-engine-kind.ts
+function isSqlEngineKind(kind) {
+  return kind === "pglite" || kind === "postgres";
+}
 var init_sql_engine_kind = __esm(() => {
   init_errors2();
 });
@@ -11663,13 +11694,13 @@ async function preferEntityTitleMatches(engine, resolved, rowFor, eligible, slug
 var init_title_matches = () => {};
 
 // src/core/background-work.ts
-import { AsyncLocalStorage as AsyncLocalStorage7 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage8 } from "node:async_hooks";
 function registerBackgroundWorkDrainer(d) {
   drainers.set(d.name, d);
 }
 var responseDeferral, MAX_TIMER_DELAY_MS, drainers, warnedOnce;
 var init_background_work = __esm(() => {
-  responseDeferral = new AsyncLocalStorage7;
+  responseDeferral = new AsyncLocalStorage8;
   MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
   drainers = new Map;
   warnedOnce = new Set;
@@ -12131,10 +12162,10 @@ var init_purge_overlay = __esm(() => {
 });
 
 // src/core/page-state/transactions.ts
-import { AsyncLocalStorage as AsyncLocalStorage8, AsyncResource } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage9, AsyncResource } from "node:async_hooks";
 var callerScope, SCOPE, SELF, PGLITE_STATEMENTS, memos;
 var init_transactions = __esm(() => {
-  callerScope = new AsyncLocalStorage8;
+  callerScope = new AsyncLocalStorage9;
   SCOPE = Symbol("transactionScope");
   SELF = Symbol("composableTransaction");
   PGLITE_STATEMENTS = new Set(["query", "exec", "sql", "listen"]);
@@ -12319,7 +12350,7 @@ var init_preimages = __esm(() => {
 });
 
 // src/core/belief/ledger.ts
-import { AsyncLocalStorage as AsyncLocalStorage9 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage10 } from "node:async_hooks";
 var store2, OWNER_EDIT_OPERATIONS;
 var init_ledger = __esm(() => {
   init_guards();
@@ -12330,7 +12361,7 @@ var init_ledger = __esm(() => {
   init_lifetimes();
   init_append();
   init_preimages();
-  store2 = new AsyncLocalStorage9;
+  store2 = new AsyncLocalStorage10;
   OWNER_EDIT_OPERATIONS = new Set(["put_page", "edit_page", "takes_update", "takes_resolve"]);
 });
 
@@ -12510,7 +12541,8 @@ var init_actor_model = __esm(() => {
     "household_mark",
     "log_action",
     "policy_reserve",
-    "correct"
+    "correct",
+    "save_scoped_correction"
   ]);
 });
 
@@ -14732,7 +14764,7 @@ function holdReachCte(h) {
 }
 
 // src/core/eligibility/fence-overlay.ts
-import { AsyncLocalStorage as AsyncLocalStorage10 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage11 } from "node:async_hooks";
 function fenceTrustMarker(tier, unconfirmed = false) {
   return compactTrustLabel({ trust_tier: tier, origin: FENCE_TRUST_ORIGIN, ...unconfirmed ? { unconfirmed: true } : {} });
 }
@@ -14829,7 +14861,7 @@ var init_fence_overlay = __esm(() => {
   init_remote_body();
   init_links_fence();
   MARKERS = new Map(TRUST_TIERS.flatMap((tier) => [false, true].map((unconfirmed) => [fenceTrustMarker(tier, unconfirmed), { tier, unconfirmed }])));
-  pendingRows = new AsyncLocalStorage10;
+  pendingRows = new AsyncLocalStorage11;
   factHoldFingerprint = gateHoldFingerprint;
   OVERLAY_SQL_WITH_HOLDS = OVERLAY_SQL(true);
   OVERLAY_SQL_WITHOUT_HOLDS = OVERLAY_SQL(false);
@@ -16679,7 +16711,7 @@ var init_sync_dispatch = __esm(() => {
 });
 
 // src/core/sync-dispatch-read.ts
-import { AsyncLocalStorage as AsyncLocalStorage11 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage12 } from "node:async_hooks";
 function syncDispatchRow(engine, sourceId) {
   const store = scope.getStore();
   if (!store || store.ended || store.engine !== engine)
@@ -16697,7 +16729,7 @@ var scope;
 var init_sync_dispatch_read = __esm(() => {
   init_managed_mode();
   init_sync_dispatch();
-  scope = new AsyncLocalStorage11;
+  scope = new AsyncLocalStorage12;
 });
 
 // src/core/cli-flag-registry.generated.ts
@@ -21585,7 +21617,7 @@ async function readFenceOverlayRows(raw, page, incoming, opts) {
   const flagged = trustedSql(activationSuppressedSql("facts", "f"));
   const { text, params } = renderFragment(sqlFragment`WITH v AS MATERIALIZED (SELECT ${page.sourceId}::text AS source_id, ${page.slug}::text AS slug)
   SELECT i.row_num,
-    (SELECT p.trust_tier FROM pages p WHERE p.source_id = v.source_id AND p.slug = v.slug AND p.deleted_at IS NULL LIMIT 1) AS page_tier,
+    (SELECT p.trust_tier FROM pages p WHERE p.source_id = v.source_id AND p.slug = v.slug LIMIT 1) AS page_tier,
     (SELECT f.trust_tier FROM facts f WHERE f.source_id = v.source_id AND f.source_markdown_slug = v.slug AND f.row_num = i.row_num
       ORDER BY f.id DESC LIMIT 1) AS row_tier,
     (SELECT ${flagged} FROM facts f WHERE f.source_id = v.source_id AND f.source_markdown_slug = v.slug AND f.row_num = i.row_num
@@ -22054,10 +22086,137 @@ var init_limits2 = __esm(() => {
 });
 
 // src/core/fts-language.ts
-var CJK_CLASS, FTS_INPUT_FUNCTION_SQL, FTS_CJK_BOUNDARY_REGEX;
+var exports_fts_language = {};
+__export(exports_fts_language, {
+  FTS_CJK_BOUNDARY_REGEX: () => FTS_CJK_BOUNDARY_REGEX,
+  FTS_INPUT_FUNCTION_SQL: () => FTS_INPUT_FUNCTION_SQL,
+  FTS_REINDEX_CHECKPOINT: () => FTS_REINDEX_CHECKPOINT,
+  FTS_REINDEX_MARKER_KEY: () => FTS_REINDEX_MARKER_KEY,
+  PAGE_TIMELINE_ENTRIES_FTS_MAX_CHARS: () => PAGE_TIMELINE_ENTRIES_FTS_MAX_CHARS,
+  PAGE_TIMELINE_FTS_MAX_CHARS: () => PAGE_TIMELINE_FTS_MAX_CHARS,
+  applyFtsLanguagePolicy: () => applyFtsLanguagePolicy,
+  chunkSearchVectorSql: () => chunkSearchVectorSql,
+  chunkSearchVectorTriggerFnSql: () => chunkSearchVectorTriggerFnSql,
+  factsFtsDocument: () => factsFtsDocument,
+  factsFtsIndexSql: () => factsFtsIndexSql,
+  ftsLanguageIsPinned: () => ftsLanguageIsPinned,
+  getFtsLanguage: () => getFtsLanguage,
+  headStemsSql: () => headStemsSql,
+  pageSearchVectorSql: () => pageSearchVectorSql,
+  pageSearchVectorTriggerFnSql: () => pageSearchVectorTriggerFnSql,
+  pinFtsLanguage: () => pinFtsLanguage,
+  resetFtsLanguageCache: () => resetFtsLanguageCache,
+  setBrainFtsLanguage: () => setBrainFtsLanguage
+});
+function getFtsLanguage() {
+  if (pinnedLanguage !== null)
+    return pinnedLanguage;
+  if (cachedLanguage !== null)
+    return cachedLanguage;
+  const raw = process.env.GBRAIN_FTS_LANGUAGE?.trim();
+  const fallback = brainLanguage ?? DEFAULT_LANGUAGE;
+  if (!raw) {
+    cachedLanguage = fallback;
+    return cachedLanguage;
+  }
+  if (!VALID_CONFIG_NAME.test(raw)) {
+    console.warn(`[gbrain] Invalid GBRAIN_FTS_LANGUAGE='${raw}' — must match /^[a-z][a-z0-9_]*$/. ` + `Falling back to '${fallback}'.`);
+    cachedLanguage = fallback;
+    return cachedLanguage;
+  }
+  cachedLanguage = raw;
+  return cachedLanguage;
+}
+function resetFtsLanguageCache() {
+  cachedLanguage = null;
+  brainLanguage = null;
+  pinnedLanguage = null;
+}
+function pinFtsLanguage(lang) {
+  if (VALID_CONFIG_NAME.test(lang))
+    pinnedLanguage = lang;
+}
+function ftsLanguageIsPinned() {
+  return pinnedLanguage !== null;
+}
+function setBrainFtsLanguage(lang) {
+  if (!VALID_CONFIG_NAME.test(lang) || lang === brainLanguage)
+    return;
+  brainLanguage = lang;
+  cachedLanguage = null;
+}
+function applyFtsLanguagePolicy(sql) {
+  const lang = getFtsLanguage();
+  if (lang === DEFAULT_LANGUAGE)
+    return sql;
+  return sql.replaceAll(`to_tsvector('${DEFAULT_LANGUAGE}',`, `to_tsvector('${lang}',`);
+}
+function headStemsSql(lang = getFtsLanguage()) {
+  return `SELECT h, ARRAY(SELECT t.i FROM unnest($2::text[]) WITH ORDINALITY AS t(term, i)
+       WHERE to_tsvector('${lang}'::regconfig, h) @@ plainto_tsquery('${lang}'::regconfig, t.term)) AS i
+     FROM unnest($1::text[]) AS h`;
+}
+function factsFtsDocument(alias, lang = getFtsLanguage()) {
+  const col = (c) => alias ? `${alias}.${c}` : c;
+  const vector = (text) => `to_tsvector('${lang}'::regconfig, ${text})`;
+  const slug = col("entity_slug");
+  const base = vector(`${col("fact")} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`);
+  const leafHead = vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`);
+  return `(${base} || CASE WHEN length(${leafHead}) = 1 THEN ts_delete(${leafHead}, tsvector_to_array(${base})) ELSE ''::tsvector END)`;
+}
+function factsFtsIndexSql(name, lang) {
+  return `CREATE INDEX IF NOT EXISTS ${name} ON facts USING gin (${factsFtsDocument(null, lang)}) WHERE expired_at IS NULL`;
+}
+function pageSearchVectorSql(title, timeline, lang = getFtsLanguage()) {
+  return `setweight(to_tsvector('${lang}',gbrain_fts_input(COALESCE(${title},''))),'A') || setweight(to_tsvector('${lang}',gbrain_fts_input(left(${timeline}::text,${PAGE_TIMELINE_FTS_MAX_CHARS}))),'C')`;
+}
+function chunkSearchVectorSql(lang, row = "") {
+  return `setweight(to_tsvector('${lang}', gbrain_fts_input(COALESCE(${row}doc_comment, ''))), 'A') ||
+    setweight(to_tsvector('${lang}', gbrain_fts_input(COALESCE(${row}symbol_name_qualified, ''))), 'A') ||
+    setweight(to_tsvector('${lang}', gbrain_fts_input(COALESCE(${row}chunk_text, ''))), 'B')`;
+}
+function pageSearchVectorTriggerFnSql(lang) {
+  return `CREATE OR REPLACE FUNCTION update_page_search_vector() RETURNS trigger SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  timeline_text TEXT;
+  timeline_lead_text TEXT;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    ${requireMaintainerPoliciesSql("timeline_entries", ["SELECT"], "    ")}
+  END IF;
+  SELECT coalesce(string_agg(summary || ' ' || detail, ' ' ORDER BY id), '')
+  INTO timeline_text
+  FROM timeline_entries
+  WHERE page_id = NEW.id;
+
+  IF NEW.timeline IS NULL THEN
+    timeline_lead_text := NEW.timeline_lead;
+  END IF;
+
+  NEW.search_vector :=
+    setweight(to_tsvector('${lang}', gbrain_fts_input(coalesce(NEW.title, ''))), 'A') ||
+    setweight(to_tsvector('${lang}', gbrain_fts_input(left(coalesce(NEW.timeline, timeline_lead_text, ''), ${PAGE_TIMELINE_FTS_MAX_CHARS}))), 'C') ||
+    setweight(to_tsvector('${lang}', gbrain_fts_input(left(coalesce(timeline_text, ''), ${PAGE_TIMELINE_ENTRIES_FTS_MAX_CHARS}))), 'C');
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;`;
+}
+function chunkSearchVectorTriggerFnSql(lang) {
+  return `CREATE OR REPLACE FUNCTION update_chunk_search_vector() RETURNS TRIGGER SET search_path = pg_catalog, public, pg_temp AS $fn$
+BEGIN
+  NEW.search_vector :=
+    ${chunkSearchVectorSql(lang, "NEW.")};
+  RETURN NEW;
+END;
+$fn$ LANGUAGE plpgsql;`;
+}
+var VALID_CONFIG_NAME, DEFAULT_LANGUAGE = "english", FTS_REINDEX_MARKER_KEY = "fts.reindex_in_progress", FTS_REINDEX_CHECKPOINT, cachedLanguage = null, brainLanguage = null, pinnedLanguage = null, CJK_CLASS, FTS_INPUT_FUNCTION_SQL, FTS_CJK_BOUNDARY_REGEX, PAGE_TIMELINE_FTS_MAX_CHARS = 65536, PAGE_TIMELINE_ENTRIES_FTS_MAX_CHARS = 32768;
 var init_fts_language = __esm(() => {
   init_cjk();
   init_derived_state_maintainers();
+  VALID_CONFIG_NAME = /^[a-z][a-z0-9_]*$/;
+  FTS_REINDEX_CHECKPOINT = { pages: "fts_pages", content_chunks: "fts_content_chunks" };
   CJK_CLASS = `[${CJK_SLUG_CHARS}]`;
   FTS_INPUT_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fts_input(t text) RETURNS text
   LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp
@@ -22507,7 +22666,7 @@ var init_cancellation = __esm(() => {
   init_configuration_error();
 });
 // src/core/request-signal.ts
-import { AsyncLocalStorage as AsyncLocalStorage12 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage13 } from "node:async_hooks";
 function throwIfRequestAborted() {
   const signal = store3.getStore();
   if (!signal?.aborted)
@@ -22517,11 +22676,11 @@ function throwIfRequestAborted() {
 }
 var store3;
 var init_request_signal = __esm(() => {
-  store3 = new AsyncLocalStorage12;
+  store3 = new AsyncLocalStorage13;
 });
 
 // src/core/search/connection-budget.ts
-import { AsyncLocalStorage as AsyncLocalStorage13 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage14 } from "node:async_hooks";
 async function holdSearchConnection(fn, signal) {
   const budget = budgets.getStore();
   if (!budget)
@@ -22559,8 +22718,8 @@ async function holdSearchConnection(fn, signal) {
 var budgets, urgency;
 var init_connection_budget = __esm(() => {
   init_request_signal();
-  budgets = new AsyncLocalStorage13;
-  urgency = new AsyncLocalStorage13;
+  budgets = new AsyncLocalStorage14;
+  urgency = new AsyncLocalStorage14;
 });
 
 // src/core/postgres-engine/bounded-statement.ts
@@ -23143,6 +23302,42 @@ var init_openclaw_slim_postgres = __esm(() => {
   UNTRACKED_GAUGE = { acquire() {}, release() {}, checkedOut() {} };
 });
 
+// src/core/engine-sql/search-vector-stamp.ts
+async function readPageSearchVectorFunctionSource(exec) {
+  const rows = await exec.executeRaw(`SELECT p.prosrc AS source FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+      WHERE t.tgrelid = to_regclass('pages') AND p.proname = 'update_page_search_vector' LIMIT 1`);
+  return rows[0]?.source ?? null;
+}
+
+// src/core/fts-language-stamp.ts
+var exports_fts_language_stamp = {};
+__export(exports_fts_language_stamp, {
+  adoptBrainFtsLanguage: () => adoptBrainFtsLanguage,
+  pinBrainFtsLanguage: () => pinBrainFtsLanguage,
+  readFtsLanguageStamp: () => readFtsLanguageStamp
+});
+async function adoptBrainFtsLanguage(engine) {
+  const lang = await readFtsLanguageStamp(engine);
+  if (lang)
+    setBrainFtsLanguage(lang);
+}
+async function pinBrainFtsLanguage(engine) {
+  const lang = await readFtsLanguageStamp(engine);
+  if (lang)
+    pinFtsLanguage(lang);
+}
+async function readFtsLanguageStamp(engine) {
+  if (!isSqlEngineKind(engine.kind) || isEmbeddedEngine(engine))
+    return null;
+  const source = await readPageSearchVectorFunctionSource(engine);
+  return source?.match(/to_tsvector\('([^']+)'/)?.[1] ?? null;
+}
+var init_fts_language_stamp = __esm(() => {
+  init_embedded_engine();
+  init_fts_language();
+  init_sql_engine_kind();
+});
+
 // src/core/context/reflex.ts
 var exports_reflex = {};
 __export(exports_reflex, {
@@ -23419,12 +23614,20 @@ async function connectPostgresEngine(cfg) {
         database_path: cfg?.database_path,
         poolSize: 4
       };
+      const { readFtsLanguageStamp } = await loadContextModule("src/core/fts-language-stamp.ts", () => Promise.resolve().then(() => (init_fts_language_stamp(), exports_fts_language_stamp)));
+      const { setBrainFtsLanguage } = await loadContextModule("src/core/fts-language.ts", () => Promise.resolve().then(() => (init_fts_language(), exports_fts_language)));
       const engine = await createEngine(engineConfig);
       await engine.connect(engineConfig);
+      const lang = await readFtsLanguageStamp(engine).catch(async (e) => {
+        await engine.disconnect().catch(() => {});
+        throw e;
+      });
       if (_pg !== conn) {
         await engine.disconnect();
         return null;
       }
+      if (lang)
+        setBrainFtsLanguage(lang);
       conn.engine = engine;
       return engine;
     } catch {
@@ -23544,7 +23747,7 @@ var DOMAIN = "gbrain-engine-swap-brain-ref-v1";
 var init_brain_ref = () => {};
 
 // src/core/context/pack-headings.ts
-var CHECKPOINTS_FOOTER, CORE_BLOCK_HEADER_PREFIX = "## Core memory (always loaded)", CORE_BLOCK_FOOTER = "Owner-designated pages, loaded in every session. Edit with edit_page (exact text, expected_revision) and keep them lean: detail belongs in linked pages. Only the owner adds or removes core pages (gbrain core add|remove).";
+var CHECKPOINTS_FOOTER, CORE_BLOCK_HEADER_PREFIX = "## Core memory (always loaded)", CORE_BLOCK_FOOTER = 'Owner-designated pages. Edit with edit_page (exact text, expected_revision; not listed? request_tools {"tools":["edit_page"]}); keep detail in linked pages. Only the owner adds or removes pages (gbrain core add|remove).';
 var init_pack_headings = __esm(() => {
   CHECKPOINTS_FOOTER = "Checkpoint saved to the brain at compaction; facts harvested moments later — " + "re-pull with get_page. Trust these links over the compaction summary.";
 });
@@ -25219,6 +25422,7 @@ var init_write_promise_ops = __esm(() => {
     "unpurge_page",
     "capture",
     "correct",
+    "save_scoped_correction",
     "memory_write",
     "memory_propose",
     "extract_facts",
@@ -25259,6 +25463,7 @@ var init_write_promise_ops = __esm(() => {
     "purge_fact",
     "delete_page",
     "correct",
+    "save_scoped_correction",
     "takes_supersede",
     "takes_remove",
     "takes_resolve",
@@ -26724,6 +26929,15 @@ function corpusBacklog(dir, retentionMs, now = Date.now()) {
   }
   return backlog;
 }
+function recordsBearOutFinish(full) {
+  try {
+    if (!JSON.parse(readFileSync18(full + INGESTED_SUFFIX, "utf8")))
+      return false;
+  } catch {
+    return false;
+  }
+  return !CORPUS_NON_TERMINAL_SKIPS.includes(readCorpusProgressFile(full)?.skipped_reason ?? "");
+}
 function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
   try {
     for (const name of readdirSync4(dir)) {
@@ -26731,12 +26945,11 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
         continue;
       const p = join20(dir, name);
       try {
-        const age = now - statSync7(p).mtimeMs;
-        if (age <= retentionMs)
+        const checked = statSync7(p);
+        if (now - checked.mtimeMs <= retentionMs || !corpusFileFinished(corpusFileCompletion(p, name)) || !recordsBearOutFinish(p))
           continue;
-        const finished = corpusFileFinished(corpusFileCompletion(p, name));
-        const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p)))
+        const last = statSync7(p);
+        if (last.ino === checked.ino && last.size === checked.size && last.mtimeMs === checked.mtimeMs)
           rmSync5(p, { force: true });
       } catch {}
     }

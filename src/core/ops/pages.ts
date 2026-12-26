@@ -42,7 +42,7 @@ import { withIgnoredPrivacyLabelNotice } from '../search/ignored-privacy-labels.
 import { withImplicitPlacement } from '../access/implicit-placement.ts';
 import { CAPTURE_DESCRIPTION } from '../operations-descriptions.ts';
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
-import { namingKeptCopies } from './kept-copies-hint.ts';
+import { namingFileInTheWay, namingKeptCopies } from './kept-copies-hint.ts';
 import { invalidParam, readFix } from './op-fix.ts';
 import { normalizeSlug } from '../utils.ts';
 import { rethrowNamingRevisionSource } from './put-page-revision-source.ts';
@@ -190,6 +190,8 @@ const get_page: Operation = {
         ? await hasVisibleSoftDeletedPage(ctx, slug, { sourceIdParam, sourceOpts, excludePrivate, minTrust: p.min_trust }) : null;
       throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam, elsewhereSource, softDeletedExists: softDeletedSource !== null, softDeletedSource: softDeletedSource ?? undefined, minTrust: typeof p.min_trust === 'string' ? p.min_trust : undefined, body: typeof p.body === 'string' ? p.body : undefined });
     }
+    // #12456: both hold reads take the page alone (one indexed lookup each, fail-open), so they go out with its trust read.
+    const [holding, fencing] = [readHeldPages(ctx.engine, [page.id], ctx).catch(() => null), import('../generations/fence.ts').then(({ fenceHoldEntries }) => fenceHoldEntries(ctx.engine, [page.source_id], { slug: page.slug })).catch(() => [])] as const;
     const readable = precheckedReadable ?? await pageTrustForRead(ctx, page, p.min_trust); // #5575: below the read floor reads as missing
     if (!readable) throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam });
 
@@ -214,8 +216,7 @@ const get_page: Operation = {
     // it" signal it would get from search. The marker is also in frontmatter;
     // this is the clean, documented accessor.
     const content_flag = getContentFlag(page.frontmatter as Record<string, unknown> | null);
-    // #5988: sync holds the page's newer file (one indexed lookup, fail-open).
-    const held = (await readHeldPages(ctx.engine, [page.id], ctx).catch(() => null))?.get(page.id);
+    const held = (await holding)?.get(page.id); // #5988: sync holds the page's newer file.
     // #2225: `content` is the canonical serialized markdown (frontmatter +
     // compiled_truth + `<!-- timeline -->` sentinel + timeline). Clients that
     // edit-and-put_page this field round-trip losslessly; hand-concatenating
@@ -236,7 +237,7 @@ const get_page: Operation = {
     // Read-only, over the same visibility-filtered body the reader gets.
     const lineGrammar = p.grammar_diagnostics !== true ? undefined : await (await import('../line-grammar-report.ts')).grammarDiagnosticsForPage(ctx.engine, page, visibleBody);
     unverifiedOriginNotice(ctx, page, readable.trust); const quoteFlags = await resolvePageQuoteFlags(ctx, page, readable.trust); // GST-4961
-    const fenceHeld = (await (await import('../generations/fence.ts')).fenceHoldEntries(ctx.engine, [page.source_id], { slug: page.slug }).catch(() => [])).map(({ source_id: _s, slug: _g, ...hold }) => hold); const fileHeld = { ...(held ? { file_held: fileHeldField(held, isUntrustedReader) } : {}), ...(fenceHeld.length ? { fence_held: fenceHeld } : {}) };
+    const fenceHeld = (await fencing).map(({ source_id: _s, slug: _g, ...hold }) => hold); const fileHeld = { ...(held ? { file_held: fileHeldField(held, isUntrustedReader) } : {}), ...(fenceHeld.length ? { fence_held: fenceHeld } : {}) };
     const segmented = isSegmentedPage(page);
     // GBRA-217 (B7): a current page not in force today says so; a page with no valid_from / valid_until reads as before.
     const validTime = currentValidTime(page.frontmatter as Record<string, unknown> | null);
@@ -456,9 +457,12 @@ const delete_page: Operation = {
         enforceClientSlugFence(ctx, p.slug, 'delete_page');
         enforceSubagentSlugFence(ctx, p.slug, 'delete_page');
       }
-      return p.purge === true && typeof p.slug === 'string' ? (await import('../belief/purge-gate.ts')).previewPagePurge(ctx.engine, sourceId, p.slug) : { dry_run: true, action: p.purge === true ? 'purge_page' : 'delete_page', slug: p.slug };
+      return p.purge === true && typeof p.slug === 'string' ? (await import('../belief/purge-gate.ts')).previewPagePurge(ctx.engine, sourceId, p.slug) : { dry_run: true, action: p.purge === true ? 'purge_page' : 'delete_page', slug: p.slug, source_id: sourceId };
     }
-    if (p.purge === true) delete p.force; // a purge names the revision that was shown (belief/purge-gate.ts)
+    if (p.purge === true) { // a purge names the revision that was shown (belief/purge-gate.ts)
+      delete p.force;
+      if (p.expected_revision !== undefined) p.expected_revision = await (await import('../belief/purge-gate.ts')).shownPurgeRevision(ctx.engine, sourceId, p);
+    }
     if (typeof p.slug === 'string') await (await import('../household/placement.ts')).householdDeleteAdmission(ctx.engine, sourceId, normalizeSlug(p.slug), ctx.remote, callerIsOwner());
     return (await import('../repair/origin-carry.ts')).deletePageCarryingPrivate(ctx, p, sourceId).catch(error => { throw namingKeptCopies(ctx, p, error); });
   },
@@ -489,7 +493,8 @@ const restore_page: Operation = {
       }
       return { dry_run: true, action: 'restore_page', slug: p.slug };
     }
-    return submitPageMutation(ctx, { operation: 'restore_page', params: p, includeDanglingLinks: true }).catch(error => { throw namingKeptCopies(ctx, p, error); });
+    return submitPageMutation(ctx, { operation: 'restore_page', params: p, includeDanglingLinks: true })
+      .catch(async error => { throw await namingFileInTheWay(ctx, sourceId, String(p.slug), namingKeptCopies(ctx, p, error), `gbrain restore ${String(p.slug)} --source-id ${sourceId}`); });
   },
   cliHints: { name: 'restore', positional: ['slug'] },
 };
@@ -543,6 +548,7 @@ const capture: Operation = {
     local_file: { type: 'string', description: 'Local CLI only.', required: false, fullSurfaceOnly: true },
     slug: { type: 'string', required: false, description: 'Default inbox/<date>-<hash>.' },
     type: { type: 'string', required: false, description: 'Page type (default note).' },
+    wait_ms: { ...WRITE_WAIT_PARAM, fullSurfaceOnly: true },
   },
   scope: 'write',
   mutating: true,

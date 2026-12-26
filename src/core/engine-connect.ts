@@ -26,6 +26,7 @@ import { openRequestConfigSnapshot, type RequestConfigSnapshot } from './config-
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { assertNotForeignDatabase } from './foreign-database-guard.ts';
+import { adoptBrainFtsLanguage } from './fts-language-stamp.ts';
 import { assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
 
 /** The CLI-owned pieces the connect records into (cli.ts passes its dispatch context). */
@@ -85,6 +86,8 @@ export interface EngineConnectOptions {
    * against a non-closing live serve.
    */
   liveServeWaitMs?: number;
+  /** A waiting server opens the brain on its own: leave a damaged write-ahead log to an open somebody asked for. */
+  unasked?: boolean;
 }
 
 export function resolveLiveServeWaitMs(defaultMs: number, env?: NodeJS.ProcessEnv): number {
@@ -712,7 +715,7 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
       void unreachable;
     }
   }
-  const engineConfig = !opts.oneShotRead ? toEngineConfig(effectiveConfig)
+  const engineConfig = !opts.oneShotRead ? { ...toEngineConfig(effectiveConfig), ...(opts.unasked ? { pglite_wal_repair: false } : {}) }
     : effectiveConfig.engine === 'pglite' ? { ...toEngineConfig(effectiveConfig), pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS }
     : { ...toEngineConfig(effectiveConfig), ...(process.env.GBRAIN_POOL_SIZE ? {} : { pool_max: ONE_SHOT_READ_POOL_MAX }) };
   const engine = readOnly
@@ -746,6 +749,7 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
       case 'pglite': case 'rust': break;
       default: { const unreachable: never = config.engine; void unreachable; }
     }
+    await adoptBrainFtsLanguage(guarded ?? engine);
     if (!probeOnly && opts.oneShotRead) {
       const snapshot = openRequestConfigSnapshot(engine);
       startupSnapshots.set(engine, snapshot);

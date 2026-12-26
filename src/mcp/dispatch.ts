@@ -8,6 +8,7 @@
 
 import { settleSavedKeyModels } from '../core/ai/gateway.ts';
 import { remoteAccessRefusal } from './engine-access-refusal.ts'; import { continuityWorkerRefusal } from './continuity-guard.ts';
+import { randomUUID } from 'node:crypto';
 import { formatLibraryEvidenceBlock } from '../core/libraries/render.ts';
 import { savedFactsNoticeBlock, wholeItemsWithin, type SavedFactNotice } from './saved-facts-notice.ts';
 import { writeReceiptCapacityNotices } from '../core/persistence/capacity-snapshot.ts';
@@ -49,7 +50,7 @@ import { accessPolicyNotices, closedSourceNotices } from '../core/access/policy-
 import { grantedCompatOpsForAuth, hiddenToolHint, hiddenToolNext, hiddenToolRoute, itemParamKeys, nestedHiddenParamKeys, nestedParamCallable, paramCallable, paramNotOnSurface, type ToolConnection } from './hidden-tool-hint.ts';
 import { opAllowedForBoundClient } from '../core/ops/context.ts';
 import { takePostUpgradeMcpNotice } from '../core/post-upgrade-notice.ts';
-import { takeHttpBehaviorNotice, takeLocalBehaviorNotice } from '../core/behavior-change-notice.ts';
+import { takeMcpSessionBehaviorAndRetiredNotices } from '../cli/retired-feature-warnings-delivery.ts';
 import { takeChatFallbackHopNotices } from '../core/ai/fallback-hop-queue.ts';
 import { mcpOnboardingNotices } from '../core/onboard/mcp-onboarding.ts';
 import { takeFactsDrainNotice } from '../core/facts/drain.ts';
@@ -76,6 +77,8 @@ import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter, withReq
 import { fitRefusalNotices, frameOverCap, resultTooLargeError } from '../core/egress-budget.ts';
 import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanResponseMeta, resolveDispatchMetaMode, stripResponseMetaParams } from '../core/lean-meta.ts';
 import { withRemoteCaller } from '../core/remote-caller.ts';
+import { paidCallerId, paidCallsOffAtStart, paidCallsOffNotice, withPaidCallsOff, type PaidCallsOffScope } from '../core/paid-calls-off.ts';
+import { withSpendRun } from '../core/spend-hook/setting.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
@@ -134,6 +137,8 @@ let backupNoticeCheckedMs = 0;
 export function __resetBackupNoticeForTests(): void {
   backupNoticeShown = false;
   backupNoticeCheckedMs = 0;
+  cachedClassifyBrainId = undefined;
+  cachedClassifyUrl = undefined;
   __resetProcessNoticeLedgerForTests();
 }
 
@@ -853,14 +858,8 @@ function recordRerankDegradation(responseMeta: Record<string, unknown>, opts: Di
 async function sessionSafetyNotices(engine: BrainEngine, opts: DispatchOpts, config: OperationContext['config']): Promise<Notice[]> {
   const out: Notice[] = []; if (isReadOnlyEngine(engine)) return out;
   try {
-    if (opts.transport === 'stdio' && opts.remote !== false) {
-      const behavior = await takeLocalBehaviorNotice(engine, 'stdio', { cfg: config ?? null });
-      if (behavior) out.push(behavior);
-      out.push(...takeChatFallbackHopNotices());
-    } else if (opts.transport === 'http') {
-      const behavior = await takeHttpBehaviorNotice(engine, opts.auth?.clientId, { cfg: config ?? null });
-      if (behavior) out.push(behavior);
-    }
+    out.push(...(await takeMcpSessionBehaviorAndRetiredNotices(engine, opts.transport, opts.remote, opts.auth?.clientId, config ?? null)));
+    if (opts.transport === 'stdio' && opts.remote !== false) out.push(...takeChatFallbackHopNotices());
   } catch { /* a notice never breaks a tool call */ }
   return out;
 }
@@ -1047,7 +1046,9 @@ export async function dispatchToolCall(
   const resolved: DispatchOpts = { ...opts, includeMeta: fullMeta, ...(opts.metaHook && (!wantHotMemory || isWorkOperation(name) || isWorkOnly(opts.auth)) ? { metaHook: undefined } : {}) };
   // GBRA-218: a remote call also carries its credential's member identity, which every caller-aware read checks page readers against.
   // GBRA-231: or the audience a shared agent's harness asserts, resolved (and refused) on every call before any work.
-  const run = async () => {
+  const run = () => withSpendRun({ id: `call:${randomUUID()}`, command: name, source: opts.sourceId ?? null, engine,
+    remote: opts.remote !== false, client: opts.auth ? paidCallerId(opts.auth) : null }, runCall);
+  const runCall = async () => {
     if (opts.remote === false) return qmMemoryToolResult(name, await withCallerAccess({ privateReadableSources: [], privateFactSources: [] }, () => withRequestIdentityMemo(() => dispatchResolvedCall(engine, name, params, resolved))));
     // GST-359 C1: or the person a trusted system attests (x-qm-actor), decided here too, before any work (access/actor.ts).
     let audience: AudiencePrincipal[] | null = null;
@@ -1395,7 +1396,10 @@ async function dispatchResolvedCall(
   ctx.emitNotice = (n) => { if (n) notices.push(n); };
   let tail: ToolTail | undefined; ctx.emitToolTail = (t) => { tail = t; }; const advisorySidecar = attachAdvisoryCallSidecar(ctx);
 
+  let paidOff: PaidCallsOffScope | null = null;
+  const paidOffNotices = () => paidOff?.touched && !currentScopedGrant() ? [paidCallsOffNotice()] : [];
   try {
+    if (ctx.remote !== false && await paidCallsOffAtStart(engine, paidCallerId(opts.auth), currentCallerAccess().remotePolicy?.paidCallsOff)) paidOff = { touched: false };
     if (ctx.remote !== false && op.requiredScopes?.length) {
       let scopes = ctx.auth?.scopes;
       if (!scopes && ctx.transport === 'stdio') {
@@ -1426,7 +1430,7 @@ async function dispatchResolvedCall(
         if (!(error instanceof OperationError) || error.code !== 'writer_registration_required' || op.requiredScopes?.length) throw error;
       }
     }
-    const result = applySessionAdvisoryDedup(opts.advisoryDedup, name, await withRemoteCaller(ctx.remote !== false, async () => registration
+    const result = applySessionAdvisoryDedup(opts.advisoryDedup, name, await withPaidCallsOff(paidOff, () => withRemoteCaller(ctx.remote !== false, async () => registration
       ? await withVerifiedLocalRegistration(engine, registration, async verified => {
         if (!verified.remote) throw opError('permission_denied', 'This registration is not an agent-facing connection.',
           `${name} on this stdio connection needs the agent-facing stdio writer registration, which only the user can create in a terminal on the brain host.`,
@@ -1434,8 +1438,9 @@ async function dispatchResolvedCall(
             'Previews the agent-facing stdio registration; the user reruns it without --dry-run (with --replace and the complete grant when a registration exists).') });
         return op.handler(ctx, safeParams);
       })
-      : await op.handler(ctx, safeParams)), { sidecar: advisorySidecar, auth: opts.auth, transport: opts.transport, sessionId: ctx.sessionId, sourceId: ctx.sourceId, applyRemoteReadPolicy: ctx.applyRemoteReadPolicy, render: dispatchRenderContext(opts) }, safeParams);
+      : await op.handler(ctx, safeParams))), { sidecar: advisorySidecar, auth: opts.auth, transport: opts.transport, sessionId: ctx.sessionId, sourceId: ctx.sourceId, applyRemoteReadPolicy: ctx.applyRemoteReadPolicy, render: dispatchRenderContext(opts) }, safeParams);
     if (result && typeof result === 'object' && (result as { bounded_memory?: { outcome?: string } }).bounded_memory?.outcome === 'opaque_unknown') { earlyMeta?.catch(() => undefined); return assembleToolResult({ name, result, batchError: false, evidence: () => [], tail: undefined, opts, params: safeParams }, result, [], [], {}, undefined); } // silent-read-ok: discard earlyMeta on opaque_unknown
+    notices.push(...paidOffNotices());
     const closed = await closedSourceNotices(engine, ctx); notices.push(...closed); if (!closed.length && emptyRead(name, result)) await assertUnscopedReadReachesPages(name, safeParams, ctx);
     // Hot memory built before a write is invalidated on every transport; #6696 (A4) capacity notices ride the receipt.
     if (op.mutating && !ctx.dryRun && !isReadOnlyEngine(engine)) { invalidateHotMemoryForEngine(engine); notices.push(...await writeReceiptCapacityNotices(engine, ctx, { muted: mutedNoticeCodes(opts.auth?.clientId ?? (opts.transport === 'stdio' ? 'stdio' : undefined)), sharedCache: fileSharedCapacityCache })); }
@@ -1515,9 +1520,9 @@ async function dispatchResolvedCall(
     // which redacts raw messages, keeps verbs on their frozen v1 codes, and
     // never tells a mutating op with an unknown outcome to retry.
     if (!currentScopedGrant()) notices.push(...await sessionSafetyNotices(engine, opts, ctx.config));
-    notices.push(...await grantBlockedNotices(engine, opts, refusedByGrant(e)));
+    notices.push(...await grantBlockedNotices(engine, opts, refusedByGrant(e)), ...paidOffNotices());
     attachRetryCall(op, name, safeParams, e);
     if (op.mutating) asSegmentedWriteRefusal(e);
-    return deferredWriteResult(e, notices, opts) ?? errorResult(e, opts, { op: name, mutating: op.mutating === true, idempotent: op.idempotent === true, notices: admitNotices(notices, opts) });
+    return deferredWriteResult(e, notices, opts) ?? errorResult(e, opts, { op: name, mutating: op.mutating === true, idempotent: op.idempotent === true && !(safeParams.request_id === undefined && e instanceof OperationError && admittedPendingReceipt(e.toJSON())), notices: admitNotices(notices, opts) });
   }
 }

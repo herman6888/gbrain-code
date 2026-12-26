@@ -2626,7 +2626,8 @@
         "withAIAttribution",
         "withAIInvocationGuard",
         "withAIInvocationMeter",
-        "withAIInvocationPreflight"
+        "withAIInvocationPreflight",
+        "withSpendHook"
       ],
       "./backoff": [
         "_resetForTest",
@@ -2951,6 +2952,7 @@
         "PgliteBusyError",
         "acquireKernelLockOnly",
         "acquireLock",
+        "brainFolder",
         "getPgliteKernelLockPath",
         "getPgliteMigrationLockPath",
         "heldLockFor",

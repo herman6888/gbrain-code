@@ -41,12 +41,14 @@ import { estimateCostFromChars } from './embedding-pricing.ts';
 import { reservationCostUsd, usageCostUsd } from './budget/reservation-cost.ts';
 import { BudgetTracker, type PricingOverrides } from './budget/budget-tracker.ts';
 import { getCurrentBudgetTracker, withBudgetTracker } from './ai/gateway.ts';
-import { readPartialEmbedProgress, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
+import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
+import { keptEmbedVectors, paidEmbedInputs, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { recordOnTracker } from './ai/budget-record.ts';
 import { RESERVATION_WINDOW_SQL, RESERVED_AT_SQL, reserveDerivationSpend, settleLedgerReservation, type PageSpendDecision, type PageSpendGrant,
   type PageSpendKind, type PageSpendSignature } from './page-spend.ts';
-import { PAGE_INLINE_MAX_BYTES, budgetRowAppliesFilter, isLargePageBytes } from './page-size-policy.ts';
+import { PAGE_INLINE_MAX_BYTES, budgetRowAppliesFilter, isLargePageBytes, largePageBodyFilter } from './page-size-policy.ts';
 import { isEmbedSkipped } from './embed-skip.ts';
+import { PAID_CALLS_OFF_HOLD } from './paid-calls-off.ts';
 import { parseUsdLimit, resolveSpendPosture } from './spend-posture.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { quoteIdentifier } from './search/embedding-column.ts';
@@ -121,9 +123,11 @@ async function segmentedSampleWindows(engine: BrainEngine, pageId: number): Prom
  * GST-2768: holds that apply to a page of any size. A small page is otherwise unmetered, so the conversation archive's
  * backfill (archive_backfill: waits for the owner's approval of the previewed cost) and its open day (archive_open_day:
  * waits until the day closes or goes quiet) name the page here and the embed paths skip it until then. GST-2731: an
- * imported call transcript (call_import: gbrain import --calls) is held the same way until the owner approves it.
+ * imported call transcript (call_import: gbrain import --calls) is held the same way until the owner approves it. A page
+ * written by a client whose paid model calls are off (paid_calls_off) waits for the owner, or for a later write by someone
+ * who may use them (`liftPaidCallsOff`).
  */
-export const ANY_SIZE_HOLD_REASONS: readonly string[] = ['archive_backfill', 'archive_open_day', 'call_import'];
+export const ANY_SIZE_HOLD_REASONS: readonly string[] = ['archive_backfill', 'archive_open_day', 'call_import', PAID_CALLS_OFF_HOLD];
 
 /**
  * One point read per plan: the archive's frontmatter hold marker (transcript_archive.embedding_hold) and the page's
@@ -144,6 +148,14 @@ export async function holdPageEmbedding(engine: Pick<BrainEngine, 'executeRaw'>,
     ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason, updated_at = now()`, [pageId, reason]);
 }
 
+/** Hold a page a client with paid model calls off just wrote. A hold that already waits for the owner whatever the page's new size keeps its reason. */
+export async function holdPaidCallsOffPage(engine: Pick<BrainEngine, 'executeRaw'>, pageIds: readonly number[]): Promise<void> {
+  for (const id of pageIds) await engine.executeRaw(`INSERT INTO page_embedding_budget (page_id, state, reason) VALUES ($1, 'held', $2)
+    ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason, updated_at = now()
+    WHERE NOT (page_embedding_budget.state = 'held' AND (page_embedding_budget.reason IN ('archive_backfill', 'call_import')
+      OR EXISTS (SELECT 1 FROM pages p WHERE p.id = page_embedding_budget.page_id AND ${largePageBodyFilter('p')})))`, [id, PAID_CALLS_OFF_HOLD]);
+}
+
 /** Whether `page` waits for the owner's approval or used up its own cap, so nothing of it is sent. A hold for a page of any size counts before its row exists. */
 export async function pageEmbeddingOnHold(engine: Pick<BrainEngine, 'readPageEmbeddingBudget'>, page: BudgetPage): Promise<boolean> {
   const { marker, state, reason } = await engine.readPageEmbeddingBudget(page.id);
@@ -160,7 +172,7 @@ export async function pageEmbeddingOnHold(engine: Pick<BrainEngine, 'readPageEmb
  */
 export async function planPageEmbedding(engine: BrainEngine, page: BudgetPage,
   stale: ReadonlyArray<{ chunk_index: number; chunk_text: string }>,
-  opts: { signature?: string | null; approvedCapUsd?: number; maxMarkupRatio?: number } = {}): Promise<PageEmbedDecision> {
+  opts: { signature?: string | null; approvedCapUsd?: number; maxMarkupRatio?: number; /** This embedding follows an allowed writer's own save. */ liftPaidCallsOff?: boolean } = {}): Promise<PageEmbedDecision> {
   if (stale.length === 0) return { kind: 'unmetered' };
   const approved = opts.approvedCapUsd !== undefined;
   // One point read per plan: the archive's frontmatter hold marker (transcript_archive.embedding_hold) and the page's
@@ -168,6 +180,11 @@ export async function planPageEmbedding(engine: BrainEngine, page: BudgetPage,
   // budget row exists, records that hold, so a page published ahead of its hold row is never embedded without the
   // owner's approval. An approved page keeps its row (open), so the marker holds once.
   const holds = await engine.readPageEmbeddingBudget(page.id);
+  if (opts.liftPaidCallsOff && holds.state === 'held' && holds.reason === PAID_CALLS_OFF_HOLD) {
+    await engine.openPageEmbeddingHold(page.id);
+    holds.state = 'open';
+    holds.reason = null;
+  }
   if (!approved && holds.state === null && holds.marker && ANY_SIZE_HOLD_REASONS.includes(holds.marker)) {
     await engine.recordPageEmbeddingHold(page.id, holds.marker);
     return { kind: 'held', reason: holds.marker };
@@ -389,7 +406,7 @@ export async function listBudgetLimitedPages(engine: Pick<BrainEngine, 'executeR
   return rows.map(row => ({ ...row, spent_usd: Number(row.spent_usd), cap_usd: row.cap_usd === null ? null : Number(row.cap_usd), pending_chunks: Number(row.pending_chunks), pending_chars: Number(row.pending_chars) }));
 }
 
-/** Run the provider call under a grant: booked as spent once it returns, settled proportionally on partial BudgetExhausted, released if nothing completed. */
+/** Run the provider call under a grant: booked as spent once it returns, in proportion to the vectors a stopped or failed call still paid for, released if there are none. */
 export async function spendGrant<T>(grant: Pick<PageEmbedGrant, 'settle'> | undefined, call: () => Promise<T>): Promise<T> {
   if (!grant) return call();
   try {
@@ -398,9 +415,24 @@ export async function spendGrant<T>(grant: Pick<PageEmbedGrant, 'settle'> | unde
     await grant.settle(partial && partial.completed > 0 ? { ok: true, completed: partial.vectors.map(v => v !== null) } : { ok: true });
     return out;
   } catch (error) {
-    const partial = readPartialEmbedProgress(error);
-    await grant.settle(partial && partial.completed > 0 ? { ok: true, completed: partial.vectors.map(v => v !== null) } : { ok: false }).catch(() => {});
+    const paid = paidEmbedInputs(error);
+    await grant.settle(paid ? { ok: true, completed: paid } : { ok: false }).catch(() => {});
     throw error;
+  }
+}
+
+/**
+ * spendGrant for a page's chunk texts that keeps what a failed call already paid for (#12110): the vectors, null where one
+ * is missing, and the error to act on once they are installed. A call that paid for no vector throws.
+ */
+export async function spendGrantKeepingPaid(grant: Parameters<typeof spendGrant>[0], inputs: number,
+  call: () => Promise<Float32Array[]>): Promise<{ vectors: (Float32Array | null)[]; stopped?: unknown }> {
+  try {
+    return { vectors: await spendGrant(grant, call) };
+  } catch (error) {
+    const vectors = keptEmbedVectors(error, inputs);
+    if (!vectors || isAIInvocationPolicyError(error)) throw error;
+    return { vectors, stopped: error };
   }
 }
 
@@ -418,7 +450,7 @@ async function pageApproveCommand(page: { slug: string; source_id?: string }, wa
  * otherwise `chunks` is the batch to embed, every candidate on an unmetered page.
  */
 export async function meterPageBatch<C extends { chunk_index: number; chunk_text: string }>(engine: BrainEngine, page: BudgetPage & { slug: string; source_id?: string },
-  candidates: readonly C[], opts: { signature?: string | null; approvedCapUsd?: number; announceHeld?: boolean }): Promise<{ grant?: PageEmbedGrant; chunks: C[] } | null> {
+  candidates: readonly C[], opts: { signature?: string | null; approvedCapUsd?: number; announceHeld?: boolean; liftPaidCallsOff?: boolean }): Promise<{ grant?: PageEmbedGrant; chunks: C[] } | null> {
   const decision = await planPageEmbedding(engine, page, candidates, opts);
   if (decision.kind === 'unmetered') return { chunks: [...candidates] };
   if (decision.kind === 'held') {

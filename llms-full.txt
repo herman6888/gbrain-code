@@ -136,6 +136,7 @@ GBrain distinguishes trusted local CLI callers (`OperationContext.remote = false
 3. [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md) — agent install, search-mode matrix, opt-ins, verification, upgrades.
 4. [brains-and-sources.md](docs/architecture/brains-and-sources.md) & [brain-routing.md](skills/conventions/brain-routing.md) — brain (DB) vs source (repo) routing.
 5. [skills/RESOLVER.md](skills/RESOLVER.md) — skill dispatcher; [docs/README.md](docs/README.md) & [llms.txt](llms.txt) / [llms-full.txt](llms-full.txt) — full docs map.
+6. [docs/SECURITY.md](docs/SECURITY.md) — what GBrain protects against, what is never a finding; read before a review or a security report.
 
 ## On-demand task index
 
@@ -198,6 +199,7 @@ Per-file detail loads on demand from [KEY_FILES.md](docs/architecture/KEY_FILES.
 |---|---|
 | Any `src/` file's current behavior & invariants | [KEY_FILES.md](docs/architecture/KEY_FILES.md) |
 | Adding a storage method, migration, check, command, route, or phase | [CONTRIBUTING.md](CONTRIBUTING.md#where-does-my-change-go) (pre-wave-1: [wave-1-porting.md](docs/architecture/wave-1-porting.md)) |
+| Reviews and security reports: what counts, what is never a finding | [docs/SECURITY.md](docs/SECURITY.md) |
 | Search, ranking, hybrid, search modes | [RETRIEVAL.md](docs/architecture/RETRIEVAL.md), [search-modes.md](docs/guides/search-modes.md) |
 | Engines, Postgres adoption, `GBRAIN_DB_ACCESS`, backfill pacing | [ENGINES.md](docs/ENGINES.md), [engines-internals.md](docs/reference/engines-internals.md), [backfill-pacing.md](docs/operations/backfill-pacing.md) |
 | Spend controls, backup checks, thin-client, remote MCP | [spend-controls.md](docs/operations/spend-controls.md), [backup-check.md](docs/operations/backup-check.md), [thin-client.md](docs/architecture/thin-client.md), [remote-mcp.md](docs/guides/remote-mcp.md) |
@@ -505,7 +507,7 @@ Always-on hosts: pause, drain, upgrade, verify, resume ([gbrain-upgrade](skills/
 
 ## The onboard surface
 
-Run `gbrain onboard --check --json` after init/upgrades (`apply_policy`: `auto_apply`, `prompt_required`, `manual_only`). Unattended: `gbrain onboard --auto --max-usd 5`. MCP `run_onboard` needs `admin`; LLM handlers need `run_protected_onboard`. `gbrain takes extract --from-pages` needs `takes.bootstrap_enabled=true` and `--yes`. CI: `GBRAIN_NO_ONBOARD_NUDGE=1`.
+Run `gbrain onboard --check --json` after init/upgrades (`apply_policy`: `auto_apply`, `prompt_required`, `manual_only`). After the user agrees to that plan: `gbrain onboard --auto --yes`. MCP `run_onboard` needs `admin`; LLM handlers need `run_protected_onboard`. `gbrain takes extract --from-pages` needs `takes.bootstrap_enabled=true` and `--yes`. CI: `GBRAIN_NO_ONBOARD_NUDGE=1`.
 
 ---
 
@@ -1172,7 +1174,7 @@ gbrain returns these content blocks:
     "consent": [],
     "actor": "user",
     "next": "tell_user_to_run",
-    "why": "Nothing needs fixing: once the session that owns the brain (another `gbrain serve` (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session) ends, call gbrain_status again and this server opens the brain in place (re-checked at most every 5 s). If your client does not refresh its tool list after recovery, restart this MCP server.",
+    "why": "Nothing needs fixing: once the session that owns the brain (another `gbrain serve` (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session) ends, this server opens the brain in place by itself within a few seconds. If your client does not refresh its tool list after recovery, restart this MCP server.",
     "user_message": "Your gbrain brain is open in another gbrain serve (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session. That's expected with two agent sessions open, and nothing needs fixing: session-start context still reaches this session through that server, and this session's memory tools come back once that session ends. If you want both sessions to use memory tools at the same time, I can set up one shared gbrain server. Want that?",
     "requires_exclusive": false
   },
@@ -1184,7 +1186,7 @@ gbrain returns these content blocks:
       "options": [
         {
           "id": "close_owner",
-          "label": "Close another gbrain serve (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session; this server recovers on the next gbrain_status call."
+          "label": "Close another gbrain serve (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session; this server then opens the brain by itself within a few seconds."
         },
         {
           "id": "share_http",
@@ -1220,7 +1222,7 @@ gbrain returns these content blocks:
         "persistent_install"
       ],
       "actor": "user",
-      "why": "Run ONE shared HTTP server for every agent session on this machine (keep it running, e.g. under autopilot or a terminal).",
+      "why": "Run ONE shared HTTP server for every agent session on this machine (keep it running, e.g. under autopilot or a terminal). If a waiting session opens the brain first, the server waits and takes over once that session closes.",
       "requires_exclusive": true,
       "then": {
         "argv": [
@@ -1260,7 +1262,7 @@ gbrain returns these content blocks:
 }
 ```
 
-`reason: lock_held` names the owner (`lock_owner.pid`, and `lock_owner.started_at` when known). `fix.next` is `tell_user_to_run` because only the user can close the other session: the agent relays `user_message` and offers `close_owner` or `share_http`. Calling `gbrain_status` again after the owner exits opens the brain in place and the full tool list arrives through `tools/list_changed`. The owner here is another agent session's stdio serve (Claude Code and Codex open at once), so the payload carries `expected: true`: tell the user nothing needs fixing, and offer `share_http` only if they want memory tools in both sessions at once.
+`reason: lock_held` names the owner (`lock_owner.pid`, and `lock_owner.started_at` when known). `fix.next` is `tell_user_to_run` because only the user can close the other session: the agent relays `user_message` and offers `close_owner` or `share_http`. Once the owner exits, this server opens the brain by itself within a few seconds (calling `gbrain_status` again also re-checks) and the full tool list arrives through `tools/list_changed`. The owner here is another agent session's stdio serve (Claude Code and Codex open at once), so the payload carries `expected: true`: tell the user nothing needs fixing, and offer `share_http` only if they want memory tools in both sessions at once.
 <!-- END GENERATED agent-protocol:transcripts -->
 
 ## The error envelope
@@ -1362,7 +1364,7 @@ per-token price), obtain each value as `how` describes and substitute it for
 
 | Effect | Means | What authorizes it |
 |---|---|---|
-| `paid` | spends money with a provider | `--yes` (cap derived from the estimate × 1.5, floor $0.25), `--max-usd`/`--max-cost`, `spend.posture=tokenmax`, or the user's per-run preapproval |
+| `paid` | spends money with a provider | `--yes` (no cap), `--max-usd`/`--max-cost`, `spend.posture=tokenmax`, the user's per-run preapproval, or, for `embed --stale` and `features --auto-fix`, an estimate at or below `sync.cost_gate_min_usd` (default $0.50, `off` = never ask) |
 | `destructive` | deletes or rewrites data | `--yes --expect <plan_hash>` only; never preapprovable |
 | `credentials` | creates, stores or sends a credential | `--yes` (or the command's `--apply`/`--trust`) |
 | `egress` | sends brain content off the machine. A model the user already set up needs no approval for this, only for its cost (`paid`) | `--yes` (or `--apply`/`--trust`) |
@@ -1674,10 +1676,9 @@ Paid consent payloads include `preapprove_argv`, the exact command, as an
 option to offer the user; destructive ones never do. Honoured preapprovals are
 printed and logged. `gbrain config unset <key>` removes one.
 
-**Caps.** `--yes` on paid work without `--max-usd` derives a cap from the
-estimate (× 1.5, floor $0.25). With no estimate, the configured or default
-cap applies and is printed. When a derived cap runs out, the command exits 1
-with a checkpoint and the exact resume command. Under a cap the user set, an
+**Caps.** `--yes` on paid work without `--max-usd` runs to the end and prints
+the estimate, or that the cost is unknown. Offer the user `--max-usd <usd>`
+when they want a limit. A model with no known price runs. Under a cap the user set, an
 unpriced model refuses with a fix whose `inputs` ask you to look up the
 model's per-token rates (for example by web search) and register them with
 `gbrain pricing set`, then retry.
@@ -1690,7 +1691,10 @@ model's per-token rates (for example by web search) and register them with
   `gbrain features --auto-fix` (when it would embed) stop with exit 3 and the
   consent payload (`effects: ["paid"]`, an estimate when one is cheap to
   compute, a `--dry-run` preview) unless `--yes`, `--max-usd`,
-  `spend.posture=tokenmax` or a per-run preapproval covers them. Every
+  `spend.posture=tokenmax`, a per-run preapproval or an estimate at or below
+  `sync.cost_gate_min_usd` covers them (`--all`, `--held` and queued runs always ask). The
+  refusal names that setting; set it to `off` only when the user says they
+  don't want to be asked again. Every
   `doctor --remediation-plan` step carries a `fix` whose `consent` names this
   (`paid` when the step has a cost or its job calls a provider; repair steps
   are `destructive`), so `next` reads `ask_user` until the user agrees.
@@ -1719,18 +1723,17 @@ model's per-token rates (for example by web search) and register them with
 `gbrain jobs submit enrich|subagent` ask for consent before they queue
 anything (exit 3 with the consent payload; `--dry-run` queues nothing and
 needs none). The approval is stored on every job the command queues, never
-in job data, and all of them share one approved total (a spend group). The
-`enrich --background` payload's `fix` already carries `--yes --max-usd
-<derived cap>`, so it runs verbatim once the user agrees.
+in job data, and all of them share one approved total (a spend group). Without
+`--max-usd` there is no total and nothing below stops a job.
 
-The worker enforces the group's total on every provider attempt. What you
+With a total, the worker enforces it on every provider attempt. What you
 see:
 
 | Situation | Outcome |
 |---|---|
 | Sibling jobs' calls in flight fill the group | the job is delayed (no attempt burned) and retried; after 6 retries it dies like exhaustion |
-| The group's settled spend reaches its cap | the job dies with `derived_cap_exhausted` (derived cap) or `cost_cap_exceeded`; its `result.spend_refusal` envelope carries the group's spent, reserved and remaining amounts and a `fix` that reruns the command with twice the cap (`next: ask_user`) |
-| A model with no known price, derived or default cap | runs, but gbrain cannot price its calls, so they add nothing to the group's spend and the cap does not limit them; it warns `BUDGET_TRACKER_NO_PRICING` once per job. Register the rate with `gbrain pricing set` to meter it |
+| The group's settled spend reaches its cap | the job dies with `derived_cap_exhausted` (an older job whose cap came from the estimate) or `cost_cap_exceeded`; its `result.spend_refusal` envelope carries the group's spent, reserved and remaining amounts and a `fix` that reruns the command with twice the cap (`next: ask_user`) |
+| A model with no known price, no cap set by the user | runs, but gbrain cannot price its calls, so they add nothing to the group's spend and the cap does not limit them; it warns `BUDGET_TRACKER_NO_PRICING` once per job. Register the rate with `gbrain pricing set` to meter it |
 | A model with no known price, user cap | dies with `no_pricing` before the provider call; register the rate with `gbrain pricing set` and rerun |
 
 A rerun queues the unfinished work under a new group: completed jobs are
@@ -2768,9 +2771,9 @@ Two engine-free commands diagnose and fix connectivity even while the database i
 
 Reports effective vs configured engine, `db_url_source`, redacted URLs, cwd-`.env` shadow notes, and (on Postgres) pooler/prepared-statement resolution. `--probe` runs one bounded `SELECT 1` (lock-aware on PGLite: reports `locked_by_serve` instead of hanging), checks that a configured direct route reaches the same Postgres database (`direct_database_mismatch`, exit 1), and prints `brain_ref` (16-char one-way persistence digest).
 
-### `gbrain db-repair [--yes] [--apply-rewrites] [--json] [--force] [--undo-last-rewrite] [--dry-run]`
+### `gbrain db-repair [--dry-run | --yes [--apply-rewrites | --undo-last-rewrite] [--force]] [--json]`
 
-Diagnose-only by default (redirects PGLite brains to `gbrain pglite-repair`). Runs a single probe connection, keeps redacted receipts in `~/.gbrain/db-repair-receipts.jsonl` (doctor `db_repair_recurrence` flags 3+ same-reason repairs in 7 days), and stores the previous URL in 0600 `~/.gbrain/db-repair-undo.json`:
+Diagnose-only by default (`--dry-run` says so explicitly and is refused with `--yes`; PGLite brains are redirected to `gbrain pglite-repair`). Runs a single probe connection, keeps redacted receipts in `~/.gbrain/db-repair-receipts.jsonl` (doctor `db_repair_recurrence` flags 3+ same-reason repairs in 7 days), and stores the previous URL in 0600 `~/.gbrain/db-repair-undo.json`:
 
 | Tier | Actions | Applied when |
 |---|---|---|
@@ -3639,7 +3642,7 @@ Turning the `preparation_deadlines` switch off (`gbrain config set persistence.p
 
 <a id="tracked-ownership-marker"></a>**`gbrain doctor` warns `tracked_ownership_marker`, or `gbrain sources push` / `bootstrap verify` refuses a `.gbrain-owner*.json` or `.gbrain-bootstrap.lock/` path?** An ownership marker (`.gbrain-owner.json`, the `.gbrain-owner-<hash>.json` reservation beside a root, a `.gbrain-owner.json.<uuid>.tmp` staging file) or the bootstrap lock directory was committed to a source checkout (#5186). These files are this machine's claim on the checkout, never brain content, and must not reach a remote. Since this fix gbrain appends their patterns to the checkout's `.git/info/exclude` whenever it stamps or adopts a root, the bootstrap `.gitignore` template lists them, and the push deny list refuses a tracked one while an untracked one is excluded from the commit (`excludedUntracked`). None of that un-tracks a file already in the index: run the `git -C <root> rm --cached <paths>` the check prints (the files stay on disk, gbrain keeps reading them), commit, push, then `gbrain doctor --only tracked_ownership_marker --json`. A root stamped before this fix gains the exclude rule on its next stamp or transfer; until then the deny list is the backstop, and `bootstrap verify`'s `deny_globs` treats a merely-on-disk marker as fine. If a marker already reached a remote, rotate it the same way you would any published credential: the token alone is not remote authority (the reservation that proves ownership lives outside the root), but treat the history as exposed.
 
-**`brain_score` shows a low "timeline density (entity and event pages)"?** The 15-point timeline component grades only linkable pages whose type's active-pack primitive is `entity` or `temporal` (people, companies, meetings, emails, events…); reference documents such as notes, writing and guides have no events and are not graded, so do not stamp "page created" rows onto them. Types the pack does not declare are still graded. Raise the score by giving those entity and event pages real timeline entries (`gbrain extract timeline`).
+**`brain_score` shows a low "timeline density (entity and event pages)"?** The 15-point timeline component grades only linkable pages whose type's active-pack primitive is `entity` or `temporal` (people, companies, meetings, emails, events…); reference documents such as notes, writing and guides have no events and are not graded, so do not stamp "page created" rows onto them. Types the pack does not declare are still graded. When no schema pack loads, every linkable page is graded and the label says "all linkable pages; schema pack unavailable": run `gbrain doctor --only schema_pack_active` and fix the `schema_pack` setting first. Raise the score by giving those entity and event pages real timeline entries (`gbrain extract timeline`).
 
 **`gbrain doctor` warns `slug_collisions`, or sync prints slug collisions?** Two or more files in a source map to the same page slug (for example `notes/Foo Bar.md` and `notes/foo-bar.md`), and only one is indexed. Rename all but one file in each group, commit, then sync.
 
@@ -4022,6 +4025,11 @@ pages exist, the arm could not rank them in time.
 **Say to your agent:** *"Check whether keyword search is hitting its time
 limit"* — the agent runs `gbrain doctor` and reads the `keyword_plan` check.
 
+If `keyword_plan` says `chunk_fts` is not built, keyword search still reads the
+larger `content_chunks` table. Upkeep and autopilot don't build it on a brain
+with more than 25,000 chunks. Preview it with `gbrain repair chunk-fts`, then run
+`gbrain repair chunk-fts --apply` on the brain host after the user agrees.
+
 `gbrain doctor` reports `keyword_plan` (Postgres only):
 
 - `ok`: the brain's commonest keyword term (from the planner's statistics for
@@ -4055,7 +4063,15 @@ strict count still read every match of a term that matches most of the corpus,
 so prefer narrowing with `--source-id` (MCP `source_id`), `--types` or
 `--since`.
 
-**A timed-out keyword search is skipped for up to 10 minutes.** After hybrid
+**A step that runs out of time still answers.** On Postgres the keyword, title
+and vector steps answer from a smaller part of the matches when their statement
+hits its time limit, and the search says so with
+`keyword_candidates_incomplete: timeout` (or `vector_candidates_incomplete:
+timeout`). Such rows are real matches, but better ones can be missing; repeat
+the search a little later for the complete answer. `keyword_arm_failed` now
+means that this smaller statement found or read nothing either.
+
+**A timed-out keyword statement is skipped for up to 10 minutes.** After hybrid
 search's keyword statement hits the bound, a serving process (`gbrain serve`,
 an MCP session) skips that exact statement for at most
 `search.keyword_timeout_negative_cache_seconds` (integer seconds, default 600,
@@ -4068,8 +4084,11 @@ re-run that answers ends the skip, and the next search runs keyword search
 again. A re-run uses the same statement, scope and bound, starts only when the
 pool has no waiting query and keeps a connection free for other queries
 (otherwise it waits for the next step), runs one at
-a time per brain, throws its rows away and is not recorded as a search. The skipped search answers from the vector arm at once and its
-metadata carries `keyword_arm_failed` with reason `skipped_after_timeout`
+a time per brain, throws its rows away and is not recorded as a search. While it is skipped, a
+search runs only the smaller statements, each for at most 2 seconds, and reports
+`keyword_candidates_incomplete: timeout`. If they bring no rows either, its
+metadata carries `keyword_arm_failed` with reason `skipped_after_timeout`, and after a
+failure the same search doesn't try them again for 10 seconds
 (error code `keyword_skipped_after_timeout` in `gbrain errors`). The skip
 covers the same statement only: the same terms with the same source scope,
 types, dates, slug filters, visibility and trust floor of the caller, and the
