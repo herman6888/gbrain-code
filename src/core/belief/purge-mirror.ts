@@ -43,6 +43,7 @@ import { describePlaces, recordPurgedFacts, searchPurgePlaces, type PurgePlace }
 import { recordFactWithdrawal } from '../facts/withdrawal.ts';
 import { PURGE_UNPROVEN_EXIT_CODE } from '../exit-codes.ts';
 import { readDerivedPurgeClaims, readReferencedPageDerivationInputs, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
+import { confirmKeptFacts, keepOwnedFactsInReplay, keptFactsOfDatabase } from '../facts/owned-facts.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { pageChangeReasons, redactGitEffectReasons } from '../facts/purge-reasons.ts';
@@ -395,6 +396,7 @@ async function replayRun(tx: BrainEngine, intents: readonly ReplayedIntent[], le
   if (intents.length && present.has('persistence_brain')) await declarePersistenceProtocol(tx);
   const groups = new Map<string, Array<{ key: string; claims: string[] }>>();
   const walkable = present.has('derivation_inputs');
+  if (walkable) await confirmKeptFacts(tx, intents.flatMap(intent => intent.scope === 'page' ? intent.kept ?? [] : []));
   for (const intent of intents) {
     if (intent.scope === 'page' && intent.slug) {
       const { page } = await replayedPage(tx, intent, ledger);
@@ -772,7 +774,9 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
   const walk = walkable && inputs.length
     ? await derivedRowsFrom(tx, inputs, excludeOwnOf ? { excludeOwnOf } : {})
     : { rows: [], truncated: false };
-  const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
+  const walked = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
+  const own = intent.scope === 'page' && restoredPage ? await keepOwnedFactsInReplay(tx, { id: restoredPage.id, source_id: src, slug: restoredPage.slug }, walked, intent) : null;
+  const derivedRows = own ? own.rows : walked;
   const targets = ledger && derivedRows.length ? await derivedBeliefTargets(tx, src, derivedRows, { allSources: true }) : [];
   const replayHideReason = intent.scope === 'page' ? 'explicit page purge (restore replay)' : 'restore replay';
   await hideDerivedRows(tx, derivedRows, { sourceId: src, requestId: intent.request, reason: replayHideReason });
@@ -958,8 +962,9 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   const replays: ReplayRecord[] = [];
   const check = input.record && await checkRecord(tx, input.record);
   const named = check && [...check.damaged.map(d => d.request), ...check.lost.map(p => p.request), ...(input.lines ?? []).filter(l => l.kind === 'committed').map(l => l.request)];
-  // An original database that lacks a purge the record names is itself an older copy, and proves nothing about the record.
-  const original = Array.isArray(input.live) ? input.live : undefined, live = original && !named?.some(request => !request || !original.some(l => l.request === request)) ? original : undefined;
+  // An original database that lacks a purge the record names is itself an older copy, and proves nothing about the record. A current one also lacks
+  // a purge that was taken back, so with one in the record nothing tells the two apart.
+  const back = input.record?.taken_back, original = Array.isArray(input.live) ? input.live.filter(l => !back?.includes(l.request)) : undefined, live = original && !back && !named?.some(request => !request || !original.some(l => l.request === request)) ? original : undefined;
   const confirmed = check?.unmarked === true && input.confirmed === true && lacksOnlyMarker(input.record!);
   const short = !!check && !check.whole && !confirmed && !(live && !check.damaged.length);
   const record: PurgeReplayResult['record'] = short ? { state: 'incomplete', ...(check.damaged.length ? { damaged_lines: check.damaged.map(d => d.line), damaged_requests: check.damaged.flatMap(d => d.request_id ?? []) } : {}),
@@ -1220,11 +1225,13 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
     intents.set(request, created);
     return created;
   };
+  const kept = pages.length ? await keptFactsOfDatabase(preRestore) : undefined;
   // Read as it was stored: today's page of that name may be another one.
   const read = (purge: Recorded['purge'] | string) => typeof purge === 'string' ? JSON.parse(purge) as Recorded['purge'] : purge;
   for (const p of pages) {
     const i = intentFor(p.request, p.source_id, p.at), { page_id, created } = read(p.purge) ?? {};
     i.scope = 'page'; i.slug = p.slug; i.request_id = p.request_id ?? i.request_id; i.content_hashes = [...(i.content_hashes ?? []), p.content_hash];
+    if (kept) i.kept = kept;
     if (page_id !== undefined) i.page_id = page_id;
     if (created) i.created = created;
   }

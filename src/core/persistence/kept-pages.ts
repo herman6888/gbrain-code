@@ -10,7 +10,7 @@
 import { ownerOnlyTakeSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { DerivationRef } from '../facts/derivation-inputs.ts';
-import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
+import { readFromPageAloneSql } from '../facts/gone-page-facts.ts';
 import { rowSecurityTables } from '../repair/slug-spelling-guards.ts';
 import { folderRestrictedSql, originAllowedSql, privacyAliasSql, privacyPartSql } from '../search/private-visibility.ts';
 import { ContentHashStream } from '../page-body/content-hash-stream.ts';
@@ -25,14 +25,14 @@ import { gateInput, loadWriteGateConfig } from '../trust/gate-outcomes.ts';
 import { storedTrustTier } from '../trust/tier.ts';
 import { recordWriteGateReceipt } from '../write-gate-store.ts';
 import { assessFactForGate, type GateFactRow } from '../write-gate.ts';
-import { followRename, keptOfPagesSql, OTHER_PAGES, readMovedOn } from './moved-on.ts';
+import { followRename, keptAnywhereSql, keptOfPagesSql, OTHER_PAGES, readMovedOn } from './moved-on.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
 
 /** Copies the owner can still be told about: `restored_at` is set once the page came back from this one. */
 export interface KeptPage { id: number; source_id: string; slug: string; page_id: number; deleted_at: string; kept_at: string; closed: boolean; limited: boolean; restored_at: string | null }
 
-const PAGE_FACTS = `(t.source_markdown_slug = k.slug OR ${extractedFromPageSql('t', 'k.slug')})`;
+const PAGE_FACTS = `(t.source_markdown_slug = k.slug OR ${readFromPageAloneSql('t', 'k.slug')})`;
 
 /** Those pages as source/slug: ids change when the brain moves to another engine. */
 const named = (tbl: string) => `jsonb_build_object('named', jsonb_build_object(${OTHER_PAGES[tbl]!.map(column => `'${column}', (SELECT n.source_id || '/' || n.slug FROM pages n WHERE n.id = t.${column})`).join(', ')}))`;
@@ -133,7 +133,7 @@ const copyKeySql = (k: string) => `(${k}.source_id || '/' || ${k}.slug || ' ' ||
  */
 export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: readonly string[]; pageIds?: readonly number[]; ids?: readonly number[]; rowsOf?: { slugs: readonly string[]; pageIds: readonly number[] } }): Promise<{ copies: number; rows: number; blobs: string[]; dropped: string[]; cut: string[] }> {
   const slugs = which.slugs ?? [], pageIds = which.pageIds ?? [];
-  const dropped = await tx.executeRaw<{ id: number; key: string }>(`SELECT k.id, ${copyKeySql('k')} AS key FROM kept_pages k WHERE k.source_id = $1 AND (${keptOfPagesSql('k', '$2::text[]', '$3::bigint[]')} OR k.id = ANY($4::bigint[])) FOR UPDATE`,
+  const dropped = await tx.executeRaw<{ id: number; key: string }>(`SELECT k.id, ${copyKeySql('k')} AS key FROM kept_pages k WHERE ${keptAnywhereSql('k', '$1', '$2::text[]', '$3::bigint[]')} OR k.id = ANY($4::bigint[]) FOR UPDATE`,
     [sourceId, [...slugs], [...pageIds], [...which.ids ?? []]]), gone = dropped.map(row => Number(row.id));
   const blobs = !gone.length ? [] : (await tx.executeRaw<{ path: string }>(`SELECT DISTINCT r.data->>'storage_path' AS path FROM kept_page_rows r WHERE r.kept_id = ANY($1::bigint[]) AND r.tbl = 'files'
     AND r.data->>'storage_path' <> '' AND NOT EXISTS (SELECT 1 FROM files f WHERE f.storage_path = r.data->>'storage_path')
@@ -163,7 +163,7 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
       COALESCE(p.page_id <> 0 AND p.first_id = $5::bigint AND ${dated}, false) AS maybe,
       COALESCE(CASE WHEN $5::bigint IS NULL THEN p.slug = $4 AND p.hash = ANY($7::text[]) ELSE p.page_id = $5::bigint END AND ${dated}, false) OR p.page_id <> 0 AND (COALESCE(p.page_id = $9::bigint, false) ${lifetime}) AS mine
     FROM (SELECT k.*, (r.data->>'id')::bigint AS first_id, (r.data->>'created_at')::timestamptz AS created_at, (r.data->>'updated_at')::timestamptz AS updated, COALESCE(r.data->>'content_hash', '') AS hash
-      FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = 'pages' WHERE k.source_id = $1) p`,
+      FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = 'pages' WHERE k.source_id = $1 OR ${copyKeySql('k')} = ANY($2::text[])) p`,
   [sourceId, [...purge.copies], then, purge.slug, purge.pageId ?? null, purge.created ?? null, [...purge.hashes], purge.existedBy, purge.restoredId ?? null, ...purge.lifetimes ? [purge.lifetimes] : []])).map(copy => ({ ...copy, id: Number(copy.id), page_id: Number(copy.page_id) }));
   const known = copies.filter(copy => copy.listed || copy.there && (copy.mine || copy.slug === purge.slug) || copy.mine && copy.stated), gone = [...known], edited: typeof copies = [];
   // In a restored brain another page can have the purged page's number; the rows with that number are its own then.
