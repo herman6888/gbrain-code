@@ -747,8 +747,8 @@ export function loadConfig(): GBrainConfig | null {
   const fileConfig = parsed ? (migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig) : null;
 
   // Try env vars (cwd-.env-origin DATABASE_URL excluded — see #427 guard above)
-  // A rust-next brain is a folder. A database URL in the environment is another brain's, and must not answer in its place.
-  const dbUrl = isRustNext(fileConfig) ? undefined : effectiveEnvDatabaseUrl();
+  // Env vars (cwd-.env-origin DATABASE_URL excluded, #427 guard above) never replace a file that names the retired Rust engine: every open then refuses.
+  const dbUrl = isRustNext(fileConfig) || fileConfig?.engine === 'rust' ? undefined : effectiveEnvDatabaseUrl();
 
   if (!fileConfig && !dbUrl) return null;
   // GBRA-377: a file holding only skills.resolver settings (or GST-2988's secrets.on_push) is no brain; every other file keeps its file-plane reads.
@@ -1722,6 +1722,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // WP3 — unknown tool-call argument posture ('warn' default | 'reject').
   // Read dual-plane by src/mcp/validate-params.ts (DB > file > 'warn').
   'mcp.strict_params',
+  'mcp.answer_bytes', // how large a search/query/recall answer to an agent gets (default 24000, 0 = never cut); src/core/search/answer-size.ts
   'mcp.result_rows', // C1 row shape, read dual-plane by src/mcp/result-rows.ts
   'mcp.allow_session_widen', // stdio request_tools session widening (default on), read dual-plane by src/mcp/surface.ts
   'entity.name_variants', // #7160 entity card name-variant arm and possible_duplicates (default on; verbs/entity-variants.ts)

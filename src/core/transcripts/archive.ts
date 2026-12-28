@@ -53,9 +53,10 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import {
   allPagesExist, applyFlushedBatchOutcomes, buildAcceptedLedgerEntry, computeStaleArchiveSlugs,
-  ledgerSlugs, persistSettledLedger, readArchiveLedger, releaseSlugsForPending, resolvePendingDay, writeArchiveLedger as writeLedger,
+  ARCHIVE_INGESTED_VIA, ledgerSlugs, persistSettledLedger, readArchiveLedger, releaseSlugsForPending, resolvePendingDay, writeArchiveLedger as writeLedger,
   type ArchiveHeld, type ArchiveLedgerEntry, type ResolvedPendingDay,
 } from './archive-pending.ts';
+import { deletedMeanwhile, deletedDaysNote, markDeletedDays, readDeletedDays, stillThereNote, type DeletedDay } from './archive-deleted.ts';
 import { CLI_WRITE_WAIT_MS } from '../persistence/write-wait.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { classifyBrainAudience } from '../facts/writeback-audience.ts';
@@ -75,10 +76,10 @@ import { daysMissingTurns, pinLedgerDays } from './archive-day-pins.ts';
 import { largerUnread, unreadMessage, type UnreadKind, type UnreadSessions } from './archive-unread.ts';
 import { collectDayVoiceLinks, upsertPageVoiceRefLinks, type VoiceRefLinkInput } from '../voice-ref/index.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
-import { deleteStaleTranscriptPart, keepPartSettings, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
+import { deleteStaleTranscriptPart, keepPartSettings, releaseOwnerFacts, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import { redactAgain, type KnownRedaction } from './known-secrets.ts';
 import {
-  addDays, archiveDayHash, assertTimeZone, isOlderCopy, keepSavedDay, localDay, maybeKeepPlainArchiveDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
+  addDays, archiveDayHash, assertTimeZone, isOlderCopy, keepSavedDay, localDay, maybeKeepPlainArchiveDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, turnsOfLostDays, conversationHash8,
   type ArchiveChannel, type DayIndexEntry,
 } from './archive-day.ts';
 import { keepAddedText } from './saved-page.ts';
@@ -107,7 +108,6 @@ const RESCOPE_CAPPED_PREFIX = 'transcripts.archive.rescope_capped.';
 const INDEX_PENDING_PREFIX = 'transcripts.archive.index_pending.';
 /** What the last run that read each reader found, per source: status and doctor report it without reading again. */
 const LAST_READ_PREFIX = 'transcripts.archive.last_read.';
-const INGESTED_VIA = 'cli:transcripts-archive';
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface ArchiveConversation {
@@ -169,7 +169,7 @@ export { readArchiveLedger, type ArchiveHeld, type ArchiveLedgerEntry, type Arch
 /** accepted: the write coordinator accepted the day's write and publishes it later; the ledger keeps any prior
  * confirmed state beside the pending snapshot, so a later run protects in-flight or committed messages against a source
  * reset, promotes the snapshot once committed, and retries without freezing when it failed or was cancelled. */
-export type ArchiveDayStatus = 'written' | 'accepted' | 'unchanged' | 'held' | 'planned' | 'skipped_legacy' | 'kept' | 'error';
+export type ArchiveDayStatus = 'written' | 'accepted' | 'unchanged' | 'held' | 'planned' | 'skipped_legacy' | 'kept' | 'deleted' | 'error';
 
 export interface ArchiveDayOutcome {
   harness: string;
@@ -654,7 +654,7 @@ function withSessionFiles(entries: ArchiveScanEntry[]): ArchiveScanEntry[] {
 const FLUSH_DAYS = 200;
 
 /** Bump when the built-in redaction detectors change, so backfill re-redacts finished days written under the old ones. */
-const ARCHIVE_REDACTION_RULES = 'archive-redaction-1';
+const ARCHIVE_REDACTION_RULES = 'archive-redaction-3';
 const ARCHIVE_LOCK_PREFIX = 'transcripts-archive:';
 const FLUSH_BYTES = 8 * 1024 * 1024;
 
@@ -672,6 +672,8 @@ interface DayWrite {
   persistedLedger?: ArchiveLedgerEntry;
   hold: 'backfill' | 'open' | 'release' | null;
   staleSlugs: string[];
+  /** The day's row from before this write noted the pages it removes, put back when nothing of the write went through. */
+  unwritten?: ArchiveLedgerEntry;
   /** Request ids of the coordinator writes accepted and not yet published. */
   pending?: string[];
   /** True when at least one part already committed inline or in a prior partial commit. */
@@ -861,13 +863,14 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const settle = (key: string, row: ArchiveLedgerEntry, resolved: ResolvedPendingDay) => persistSettledLedger(engine, ledger, key, row, resolved, { touched, save: saveIndexDays });
   const published = await promotePublishedDays(engine, sourceId, ledger, pageExists);
   if (opts.mode === 'run' && !dryRun) for (const [key, resolved] of published) if (ledger.get(key)!.day < from) await settle(key, ledger.get(key)!, resolved);
+  await markDeletedDays(engine, sourceId, ledger, { dryRun, touched, saveTouched: saveIndexDays });
   const flushBatch = async () => {
     if (!batch.length) return;
     if (ctx.signal?.aborted) throw ctx.signal.reason;
     let flushErr: unknown;
     let hasFlushErr = false;
     try {
-      await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared }, batch);
+      await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared, ledger }, batch);
     } catch (err) { flushErr = err; hasFlushErr = true; }
     applyFlushedBatchOutcomes(batch, ledger, touched, embedSlugs, embedLive);
     if (!dryRun && touched.size) {
@@ -891,7 +894,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   for (const entry of scanned) {
     const hash = transcriptFullId(entry.conversationKey);
     const live: string[] = [];
-    const missing = opts.mode === 'run' || opts.catchUp ? daysMissingTurns(entry, from, d => ledger.get(entry.harness + '.' + hash + '.' + d)).filter(d => !covered(entry.harness, d)) : [];
+    const missing = opts.mode === 'run' || opts.catchUp ? daysMissingTurns(entry, from, d => ledger.get(entry.harness + '.' + hash + '.' + d)).filter(d => !covered(entry.harness, d) && !ledger.get(entry.harness + '.' + hash + '.' + d)?.deleted) : [];
     if (opts.mode === 'run') result.deferred_days = [...new Set([...result.deferred_days, ...missing])].sort();
     for (const day of entry.days.filter(d => (d >= from && d <= to) || (opts.catchUp && missing.includes(d)))) {
       if (covered(entry.harness, day)) {
@@ -900,6 +903,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         continue;
       }
       const done = ledger.get(entry.harness + '.' + hash + '.' + day);
+      if (done?.deleted) { result.days.push({ harness: entry.harness, conversation_key_hash: hash, day, status: 'deleted' }); continue; }
       const sig = entry.dayIds?.[day] ? daySignature(entry.dayIds[day]!) : undefined;
       if (opts.mode === 'backfill' && done?.hash && !done.held && !done.pending && done.complete && day < today && sig && done.source === sig && done.redaction === redactionVersion) {
         const waited = published.get(entry.harness + '.' + hash + '.' + day);
@@ -929,6 +933,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     if (!dryRun) await writeLedger(engine, { ...(prior ?? {}), source_id: sourceId, harness: outcome.harness, conversation_key_hash: outcome.conversation_key_hash, day: outcome.day, held });
   };
 
+  const daysOf = (harness: string, hash: string) => [...ledger.values()].filter(row => row.harness === harness && row.conversation_key_hash === hash);
   let queued = 0;
   const unclear = new Set<string>();
   const processRound = async (allowed: Set<string> | null) => { for (const { entry, hash, days } of items) {
@@ -954,9 +959,10 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       for (const o of outcomes) Object.assign(o, { status: 'error', code: 'archive_day_missing', message: 'the conversation could not be read again for this run' });
       continue;
     }
+    const { session } = conv;
     let secrets: KnownRedaction;
     try {
-      secrets = await redactAgain(engine, { lane: 'archive', sourceId, harness: conv.harness, id: hash }, conv.session, redact, { write: !dryRun });
+      secrets = await redactAgain(engine, { lane: 'archive', sourceId, harness: conv.harness, id: hash }, conv.session, redact, { write: !dryRun, pages: () => turnsOfLostDays(engine, daysOf(entry.harness, hash), entry.harness, entry.conversationKey, session) });
     } catch (err) {
       const message = 'Redaction failed for this session, so its days were held, not written: ' + (err instanceof Error ? err.message : String(err)).slice(0, 200);
       for (const o of outcomes) await hold(o, { code: 'archive_redaction_failed', message }, prior(o.day));
@@ -981,10 +987,10 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       published.delete(dayKey);
       const resolved = waited ? { ...waited, effectiveBefore: prior(outcome.day) } : await resolvePendingDay(engine, sourceId, prior(outcome.day), pageExists);
       const { pendingState, pendingSnap, confirmedBefore, effectiveBefore } = resolved;
-      const { input: dayInput, ids, times, reread, names, onPage, row, state } = await keepSavedDay(engine, prior(outcome.day), resolved, {
+      const { input: dayInput, ids, times, reread, names, onPage, row, state } = await keepSavedDay(engine, sourceId, prior(outcome.day), resolved, {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
-      }, conv.session, own, redact, secrets.explains);
+      }, conv.session, own, redact, secrets.explains, () => daysOf(entry.harness, hash).filter(row => row.day !== outcome.day), [...slices.keys()]);
       let rendered = renderArchiveDay(dayInput);
       let contentHash = archiveDayHash(rendered);
       Object.assign(outcome, {
@@ -1081,11 +1087,12 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     await flushBatch();
     if (touched.size) {
       indexWrites = buildDayIndexWrites(touched, ledger, tz.timezone, owners, indexHeld);
-      await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared }, indexWrites);
+      await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared, ledger }, indexWrites);
     }
   }
   if (!dryRun && touched.size) await engine.setConfig(pendingKey, storeIndexDays(indexWrites.filter(w => w.outcome.status !== 'written' && w.outcome.status !== 'accepted' && w.outcome.status !== 'unchanged').map(w => w.outcome.day), indexHeld));
   recordArchiveOutcomes(result, pending, indexWrites);
+  result.info.push(...deletedDaysNote(result.days), ...stillThereNote((await readDeletedDays(engine, sourceId, ledger.values())).still_there));
   pastDeadline();
   if (result.stopped_at_deadline) result.info.push('the run reached its time limit; the conversations it did not reach wait for the next run');
   if (!dryRun && embedLive) await embedArchivedSlugs(engine, sourceId, embedSlugs, result, opts.embedFn, ctx.signal);
@@ -1097,7 +1104,7 @@ function buildDayIndexWrites(days: Set<string>, view: Map<string, ArchiveLedgerE
   return [...days].sort().map(day => {
     const dayEntries: DayIndexEntry[] = [];
     for (const e of view.values()) {
-      if (e.day !== day || e.held) continue;
+      if (e.day !== day || e.held || e.deleted) continue;
       const slug = e.slug ?? e.pending?.slug;
       if (!slug) continue;
       const messages = e.slug ? (e.messages ?? 0) : (e.pending?.messages ?? 0);
@@ -1249,10 +1256,10 @@ async function assertAudienceUnchanged(engine: BrainEngine, sourceId: string, wa
     'Rerun gbrain transcripts archive run.');
 }
 
-async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { sourceId: string; writeMode: ArchiveRunResult['write_mode']; root: string | null; context?: OperationContext; shared?: boolean }, writes: DayWrite[]): Promise<void> {
+async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { sourceId: string; writeMode: ArchiveRunResult['write_mode']; root: string | null; context?: OperationContext; shared?: boolean; ledger: ReadonlyMap<string, ArchiveLedgerEntry> }, writes: DayWrite[]): Promise<void> {
   const { sourceId, writeMode } = target;
   const recheck = opts.recheckAudienceEachDay && !opts.dryRun ? () => assertAudienceUnchanged(engine, sourceId, target.shared === true) : null;
-  const provenance = (harness: string) => ({ source_kind: 'transcript:' + harness, source_uri: 'archive:' + harness, ingested_via: INGESTED_VIA });
+  const provenance = (harness: string) => ({ source_kind: 'transcript:' + harness, source_uri: 'archive:' + harness, ingested_via: ARCHIVE_INGESTED_VIA });
   const applyHold = async (w: DayWrite) => {
     // A backfilled day can bring a deleted page back under its old id, with the budget it had: hold that one too.
     const ids = w.hold ? await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND (deleted_at IS NULL OR $3::boolean)', [sourceId, w.parts.map(p => p.slug), w.hold === 'backfill']) : [];
@@ -1264,10 +1271,28 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   };
   const onDisk = (slug: string) => { const file = join(target.root!, slug + '.md'); return existsSync(file) ? readFileSync(file, 'utf8') : null; };
   const keepSettings = (w: DayWrite) => keepPartSettings(engine, sourceId, w.parts, w.staleSlugs, writeMode === 'repo' ? onDisk : undefined);
+  /** False when the user deleted the day's page since the run began. Otherwise the pages this write removes are noted first. */
+  const mayWrite = async (w: DayWrite) => {
+    if (!w.ledger) return true;
+    const row = target.ledger.get(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day);
+    const marked = await deletedMeanwhile(engine, row);
+    if (marked) { w.outcome.status = 'deleted'; w.persistedLedger = marked; return false; }
+    if (row?.hash && w.staleSlugs.length) {
+      const replaced = [...new Set([...(row.replaced ?? []), ...w.staleSlugs])];
+      await writeLedger(engine, { ...row, replaced });
+      w.unwritten = row;
+      if (w.priorLedger) w.priorLedger = { ...w.priorLedger, replaced };
+    }
+    return true;
+  };
   let runError: unknown;
   let hasRunError = false;
   if (writeMode === 'repo') {
     if (recheck) await recheck();
+    const all = writes;
+    writes = [];
+    for (const w of all) if (await mayWrite(w)) writes.push(w);
+    if (!writes.length) return;
     for (const w of writes) if (w.hold === 'backfill') await applyHold(w);
     const root = target.root!;
     const paths: string[] = [];
@@ -1286,6 +1311,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     }
     try {
       await (opts.commitPaths ?? defaultCommit)(root, paths, 'gbrain: archive ' + writes.filter(w => w.ledger).length + ' conversation day(s)');
+      for (const w of writes) await releaseOwnerFacts(engine, sourceId, w.parts);
       await (opts.syncSource ?? defaultSync)(engine, sourceId, root);
     } catch (err) {
       const e = err as { code?: string; message?: string };
@@ -1316,7 +1342,9 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         const pendingStale = new Set(w.staleSlugs);
         let committedPart = false;
         try {
+          if (!await mayWrite(w)) continue;
           await keepSettings(w);
+          if (writeMode !== 'coordinator') await releaseOwnerFacts(engine, sourceId, w.parts);
           // A page can be embedded as soon as it is published, and this run can stop before it holds it: hold its new text first.
           if (w.hold === 'backfill') await applyHold(w);
           for (const part of w.parts) {
@@ -1357,6 +1385,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         w.persistedLedger = buildAcceptedLedgerEntry(w.ledger, w.pending, w.priorLedger, w.partialCommit, w.incomplete, w.staleSlugs);
         await writeLedger(engine, w.persistedLedger);
       }
+      if (w.outcome.status === 'error' && !w.hasProgress && w.unwritten) await writeLedger(engine, w.unwritten);
       if (w.outcome.status !== 'written') return;
       if (w.raw) await engine.putRawData(w.parts[0]!.slug, 'transcript:' + w.harness, w.raw, { sourceId });
       if (w.voiceLinks?.length) {
@@ -1390,6 +1419,9 @@ export interface ArchiveStatus {
   archived_days: number;
   archived_entries: number;
   held: Array<{ harness: string; day: string; code: string }>;
+  deleted: DeletedDay[];
+  /** Pages of those days that were purged and are there all the same. */
+  still_there: string[];
   legacy_days: number;
   /** Readers whose last run failed, with when (at); a later successful read clears one. */
   errors: ArchiveReaderError[];
@@ -1406,12 +1438,13 @@ export async function archiveStatus(engine: BrainEngine, opts: { sourceId?: stri
   const pinned = (await engine.getConfig(`${PIN_PREFIX}${sourceId}`))?.trim() || null;
   const configured = (await engine.getConfig(ARCHIVE_TIMEZONE_KEY))?.trim() || machineTimeZone();
   const entries = await readArchiveLedger(engine, sourceId);
-  const archivedEntries = entries.filter(e => e.hash && !e.held);
+  const archivedEntries = entries.filter(e => e.hash && !e.held && !e.deleted);
   const out: ArchiveStatus = {
     enabled: await archiveEnabled(engine), source_id: sourceId, timezone: pinned, configured_timezone: configured, harnesses: [],
     archived_days: new Set(archivedEntries.map(e => e.day)).size,
     archived_entries: archivedEntries.length,
     held: entries.filter(e => e.held).map(e => ({ harness: e.harness, day: e.day, code: e.held!.code })),
+    ...await readDeletedDays(engine, sourceId, entries),
     legacy_days: (await legacyCovered(engine, await configuredSource(engine, opts.sourceId))).size, errors: [],
   };
   const reads = await readArchiveReads(engine, sourceId);

@@ -953,12 +953,13 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   (await import('../core/setup/brain-first-upgrade-notice.ts')).printBrainFirstUpgradeNotice(); // GBRA-188: the command that writes a missing brain-first block
   await (await import('../core/setup/hook-launcher-refresh.ts')).refreshHookLaunchers(); // #8424: hooks that start gbrain in the session's directory move onto the launcher
   (await import('../core/post-upgrade-notice.ts')).writePostUpgradeCliNotice(); // F7: safety notice ([AGENT] block for agents)
-  const addonWarning = await (await import('./rust-addon-upgrade.ts')).refreshRustAddonForConfiguredBrain(); // Rust brain or shadow on only; best effort
-  if (addonWarning) report.warnings.push(addonWarning);
+  const rustWarning = (await import('./rust-addon-upgrade.ts')).warnRustEngineRetiredAfterUpgrade(); // Rust brain or shadow on only
+  if (rustWarning) report.warnings.push(rustWarning);
+  const brainCanOpen = loadConfig()?.engine !== 'rust';
   // Mechanical: run every outstanding migration. Idempotent; exits 0 quickly
   // when nothing is pending. Stays inside the same process so a long Phase F
   // (autopilot install) doesn't hit a subprocess boundary.
-  try {
+  if (brainCanOpen) try {
     const { applyMigrations } = await import('./apply-migrations.ts');
     const { exitCode, failure } = await applyMigrations(['--yes', '--non-interactive', ...(noAutopilotInstall ? ['--no-autopilot-install'] : [])]);
     report.apply_migrations = { exit_code: exitCode ?? 0 };
@@ -988,7 +989,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     const cfgSchema = lcSchema();
     if (cfgSchema && isThinSchema(cfgSchema)) {
       report.schema = 'skipped_thin_client';
-    } else if (cfgSchema) {
+    } else if (cfgSchema && brainCanOpen) {
       const engine = await createEngine(toCfgSchema(cfgSchema));
       (await import('../core/published-config.ts')).FILE_CONFIG_BY_ENGINE.set(engine, cfgSchema);
       try {

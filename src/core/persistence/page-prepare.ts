@@ -30,7 +30,7 @@ import { pageIdentityError } from './page-identity.ts';
 import { contentRefusalError, PAGE_OVER_LIMIT_SUGGESTION, TAG_TOO_LONG_SUGGESTION, type ContentRefusal } from '../import-screen.ts';
 import { tagLengthHold } from '../tag-limit.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
-import { assertPageRevision, type PageSnapshot } from '../page-state/types.ts';
+import { assertPageRevision, REVISION_BACKFILL_PENDING, type PageSnapshot } from '../page-state/types.ts';
 import { GIT_HOLD_OP, gitHoldFingerprint, gitHoldFix, readGitHold } from './sync-holds.ts';
 import { clearDeletedPageHolds } from './sync-hold-delete.ts';
 import { hostOperatorFix, recordRoute } from './held-reads.ts';
@@ -39,7 +39,7 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { recordedPathFromFileUri, scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import { engineMutationPrecondition, parseMutationPrecondition } from './preconditions.ts';
 import { assertPurgeParams } from './purge-params.ts';
-import { authorizeWrite, slugDisclosable } from './authority.ts';
+import { authorizeStdioMember, authorizeStoredRequest, authorizeWrite, slugDisclosable } from './authority.ts';
 import { admitPolicyFrontmatter } from '../policy/admission.ts';
 import { admitRuleFrontmatter } from '../rules/admission.ts';
 import { isTeamRuleSlug } from '../rules/record.ts';
@@ -92,6 +92,7 @@ import { assertReadersKeyCanonical } from './readers-request.ts';
 import { isAutoLinkEnabled } from '../link-extraction.ts';
 import { prepareAutomaticLinks } from './links-preparation.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
+import { purgedRowsLeftOutAdvisory } from './purged-rows-advisory.ts';
 import { preparePageAdvisories, privateRowsKeptAdvisory, remoteLinkHint, pageNoopAdvisories, timelineRowsRemovedAdvisory } from './page-advisories.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { colonSlugWindowsRefusal, isWindowsColonTarget, resolvePreparedFileTarget } from './native-file-target.ts';
@@ -101,7 +102,9 @@ import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { readSlugRootMode } from '../sync-anchor.ts';
-import { applyPageEdits, applyPageSectionEdit, editDiff, parseEditTarget, prepareSegmentedEditMutation } from './page-edit.ts';
+import { applyPageEdits, applyPageSectionEdit, editDiff, isUnpinnedSectionAdd, parseEditTarget, prepareSegmentedEditMutation } from './page-edit.ts';
+import { holdsPlaceholder, keepStoredSecrets } from './secret-placeholders.ts';
+import type { SecretsRedacted } from './write-secrets.ts';
 import { assertToolCallsKept } from './read-quote-guard.ts';
 import { carryCoreMarking, prepareCoreGuard } from './core-guard.ts';
 import { assertRetirementStampUnchanged } from './derived-retirement-hold.ts';
@@ -1119,8 +1122,16 @@ export async function preparePageMutation(unbounded: BrainEngine, row: WriteRequ
     signal?.throwIfAborted();
     return prepareStagedUpload(unbounded, row, staged => preparePageMutation(unbounded, staged, _config, preparedIntent, signal, options));
   }
-  return prepareInlineOrSegmentedMutation(unbounded, row, _config, preparedIntent, signal, options,
+  const prepared = prepareInlineOrSegmentedMutation(unbounded, row, _config, preparedIntent, signal, options,
     row.operation === 'delete_page' ? NOT_A_GUEST_WRITE : await prepareGuestWrite(unbounded, row, preparedIntent?.content ?? row.intent?.content));
+  if (row.operation !== 'edit_page' || !row.authority.remote || !isUnpinnedSectionAdd(row.intent)) return prepared;
+  // This add meets a page its caller may never have read, and a refusal names the page's headings: a caller that lost the
+  // page since submitting gets the authority refusal instead. Checked after the read, so it covers the text that was read.
+  return prepared.catch(async error => {
+    await authorizeStoredRequest(unbounded, row);
+    await authorizeStdioMember(unbounded, row.authority);
+    throw error;
+  });
 }
 
 /** A remote caller's refusal names the line, never a key: keys can be private, and the receipt keeps the message. */
@@ -1197,7 +1208,9 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const snapshot = await materializedSnapshot(unbounded, stored);
   signal?.throwIfAborted();
   enterClaimStep(clock, 'revision_check');
-  assertPageRevision(snapshot, preparedIntent ? { expectedRevision: preparedIntent.expectedRevision } : engineMutationPrecondition(parseMutationPrecondition(p)));
+  // A section add without a revision meets the page as it is; a page whose revision is still being backfilled refuses as before.
+  const addsToCurrent = row.operation === 'edit_page' && isUnpinnedSectionAdd(p) && snapshot?.revision !== REVISION_BACKFILL_PENDING;
+  assertPageRevision(snapshot, addsToCurrent ? { expectedRevision: snapshot?.revision } : preparedIntent ? { expectedRevision: preparedIntent.expectedRevision } : engineMutationPrecondition(parseMutationPrecondition(p)));
   if ((snapshot?.page.id ?? null) !== row.page_id) throw pageIdentityError(snapshot != null || row.page_id === null, 'The accepted page identity changed.');
   const observedRevision = snapshot?.revision ?? null;
   const activePack = pack?.manifest;
@@ -1244,6 +1257,11 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     }
     content = serializePageToMarkdown(page, tags);
   }
+  let secretsKept: SecretsRedacted | null = null;
+  if (snapshot && typeof content === 'string' && holdsPlaceholder(content)) {
+    ({ text: content, kept: secretsKept } = await keepStoredSecrets(engine, row, snapshot, content, row.operation === 'put_page' || row.operation === 'capture' ? undefined : serializePageToMarkdown(snapshot.page, snapshot.tags)));
+  }
+  const secretsKeptOutcome = secretsKept ? { secrets_kept: secretsKept } : {};
   if (row.authority.remote && row.operation !== 'remember' && !row.operation.startsWith('takes_') && typeof content==='string') {
     const parsed=parseMarkdown(content,row.slug,{ activePack });
     assertRetirementStampUnchanged(row.slug, parsed.frontmatter, snapshot?.page.frontmatter);
@@ -1279,7 +1297,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       const file=await prepareFileTarget(engine,row,snapshot,targetDeleted ? null : serializePageToMarkdown(snapshot.page,snapshot.tags),undefined,{ activePack, remote: row.authority.remote, clock });
       return {observedRevision,noop:true,file,...await pageDatabaseOnlyPublication(engine,row,file),
         apply:async()=>({...pageNoopAdvisories(row),status:'skipped',slug:row.slug,source_id:row.source_id,noop:true,chunks:0,chunk_skip_reason:'write_skipped',
-          ...(row.operation==='capture'?{channel:'capture',content_hash:p.capture_hash}:{}),...fenceRepairOutcome})};
+          ...(row.operation==='capture'?{channel:'capture',content_hash:p.capture_hash}:{}),...secretsKeptOutcome,...fenceRepairOutcome})};
     }
   }
   let prepared: PreparedContentImport | undefined;
@@ -1460,7 +1478,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     const gate = await resolvePageGateAfterApply(tx, { noop, sourceId: row.source_id, slug: row.slug, pageId: snapshot ? Number(snapshot.page.id) : undefined, assessment: ready.result.gate, priorAck });
     // #6722: a large or embed_skip page says what this write left its embedding in.
     const sizeState = noop ? {} : await sizeStateField(tx, row.source_id, row.slug, ready.parsedPage);
-    return { ...advisories, ...(autoLinks ? {auto_links:autoLinks} : {}), ...(coreUsage ? { core: coreUsage } : {}),
+    const purgedRows = ready.result.purgedRows && await purgedRowsLeftOutAdvisory(tx, row, ready.result.purgedRows);
+    return { ...advisories, ...(purgedRows ? { purged_rows_left_out: purgedRows } : {}), ...(autoLinks ? {auto_links:autoLinks} : {}), ...(coreUsage ? { core: coreUsage } : {}),
       ...(removedTimeline ? { timeline_rows_removed: timelineRowsRemovedAdvisory(row, removedTimeline) } : {}), ...(ownerRewrite && ready.result.privateRowsKept ? { private_rows_kept: privateRowsKeptAdvisory(row, ready.result.privateRowsKept) } : {}),
       status: noop ? 'skipped' : row.operation === 'restore_page' ? 'restored' : row.operation === 'revert_version' ? 'reverted' : 'created_or_updated',
       slug: row.slug, source_id: row.source_id, chunks: ready.result.chunks, noop, ...(projectionPending ? { projection: 'pending' } : {}),
@@ -1472,7 +1491,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       // #6259: say the gate hid the page, not only why it has no chunks.
       ...(!noop && quarantineOutcome(ready.parsedPage.frontmatter) ? { quarantined: quarantineOutcome(ready.parsedPage.frontmatter) } : {}),
       ...(row.operation === 'capture' ? { channel: 'capture', content_hash: p.capture_hash } : {}),
-      ...(edited ? editDiff(row.slug, edited.before, edited.after) : {}), ...fencesNormalized, ...fenceRepairOutcome,
+      ...(edited ? editDiff(row.slug, edited.before, edited.after) : {}), ...secretsKeptOutcome, ...fencesNormalized, ...fenceRepairOutcome,
       ...(lowered ? { trust_lowered: lowered } : {}), ...(lowered && heldLabels ? { privacy_labels_kept: { keys: heldLabels.keys, proposal_ref: lowered.proposal_ref } } : {}), ...(leftOutLabels.length ? { labels_kept: leftOutLabels } : {}), ...(gate ? { gate } : {}),
       // DX-1: a guarded supersession reports contested (the first proposal; every one when the write contested several rows).
       ...(contested.length ? { contested: { proposal_ref: contested[0], ...(contested.length > 1 ? { proposal_refs: contested } : {}) } } : {}) };

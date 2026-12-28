@@ -275,6 +275,23 @@ impl<T: Tables> Reader<T> {
         }
         Ok(false)
     }
+    /// Whether a claim about `subject`, or about nobody, would be left out here, because somebody withdrew it.
+    pub fn would_be_withdrawn(
+        &self,
+        source: &str,
+        subject: &str,
+        visibility: &str,
+        claim: &str,
+    ) -> Result<bool> {
+        self.is_withdrawn(&Fact {
+            source: source.into(),
+            subject: subject.into(),
+            about: self.page_about(source, subject)?.map_or(0, |p| p.0),
+            visibility: visibility.into(),
+            text: claim.into(),
+            ..Fact::default()
+        })
+    }
     /// The facts that this takes away.
     pub fn facts_withdrawn_by(&self, w: &Withdrawal) -> Result<Vec<(u64, Fact)>> {
         let subject = self.subject(&w.source, &w.subject)?;
@@ -529,8 +546,14 @@ impl Writer<'_> {
         }
 
         let id = self.next("number")?;
-        self.put(id, 0, &f)?;
         self.file_waits(f.page, lsn)?;
+        self.fact_is_there(id, f)?;
+        Ok(id)
+    }
+    /// Saves its row, and notes by what it's found.
+    pub(crate) fn fact_is_there(&mut self, id: u64, mut f: Fact) -> Result<()> {
+        self.look_for_subject(&mut f)?;
+        self.put(id, 0, &f)?;
         for p in [f.page, f.about].into_iter().filter(|p| *p != 0) {
             self.note(&fact_of(p, id), 0)?;
         }
@@ -547,8 +570,15 @@ impl Writer<'_> {
             owner: id,
             id: 0,
         };
-        self.made_from(made, &f.taken_from)?;
-        Ok(id)
+        self.made_from(made, &f.taken_from)
+    }
+    pub(crate) fn made_from_row<R: Row>(&mut self, owner: u64, id: u64, page: u64) -> Result<()> {
+        let made = Made {
+            kind: R::KIND,
+            owner,
+            id,
+        };
+        self.made_from_page(made, page)
     }
     fn look_for_subject(&self, f: &mut Fact) -> Result<()> {
         if f.about == 0 {

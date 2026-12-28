@@ -207,7 +207,7 @@ Response — an additive SUPERSET of the plain facts envelope on EVERY call
 | `results[]` | array | search arm only: `slug`, `title`, `chunk`, `evidence`, `create_safety`, `provenance` (origin page slug), `source_id` (additive since #4830: the source the hit came from; on a federated read each hit names its own source, and a hit that carries none is labeled only when the read's scope is a single source, never a blind `default`) |
 | `search_degraded` | string? | present when keyword-only fallback fired |
 | `facts_order` | string | `relevance` (question passed, or query with no fact selector) or `newest` |
-| `facts[].relevance` | number? | question calls only: the ranking score (about 0 to 2.1); not a probability and not comparable across calls. When two facts about the same entity answer the same question (two jobs, two cities), the newer one is placed directly ahead of the older one even if its score is lower or below the admission rule, so the list is not strictly in score order; `valid_from` tells them apart |
+| `facts[].relevance` | number? | question calls only: the ranking score (about 0 to 2.1); not a probability and not comparable across calls. When two facts about the same entity answer the same question (two jobs, two cities), the newer one is placed directly ahead of the older one even if its score is lower or below the admission rule, and a newer fact that holds the same words of the question comes ahead of an older one it nearly ties with, so the list is not strictly in score order; `valid_from` and `created_at` tell them apart |
 | `facts_degraded` | object? | question calls only: `reason` (`keyword_only_no_embedding_provider`, `keyword_only_embedding_disabled`, `embed_timeout`, `embed_unavailable`, `no_query_terms`, `facts_embedding_column_missing`) and `unembedded` (facts in scope without a comparable embedding; the `facts_unembedded` notice carries the `gbrain embed --stale --facts` preview) |
 | `facts_calibration` | object? | question calls only, informational (additive since #6590): present when semantic matching ranked the facts on an embedding model whose fact admission floors were never measured; `status` (`unmeasured`) and `model_key` (`provider:model@dims`, the key doctor `fact_admission_floors` reports). A short or empty `facts[]` is then weaker evidence of "nothing matched". It never replaces `facts_degraded`; one `facts_calibration_unmeasured` notice (kind `info`) per brain per session explains it |
 | `budget_tokens` / `budget_used` / `dropped_count` | int? | present for a positive finite numeric budget, including when its floor is zero |
@@ -1024,7 +1024,7 @@ gbrain put notes/example --request-id 7f3c0e9a-0000-4000-8000-000000000001 --wai
 <a id="partial-page-edits-edit_page"></a>
 #### Partial page edits: edit_page (additive)
 
-`edit_page {slug, expected_revision, edits?: [{old_text, new_text, expect_matches?}], section?: {heading, mode, content, occurrence?, create_if_missing?}, request_id?}`
+`edit_page {slug, expected_revision?, edits?: [{old_text, new_text, expect_matches?}], section?: {heading, mode, content, occurrence?, create_if_missing?}, request_id?}`
 changes part of an existing page without resending it; agents should prefer it
 over `put_page` for small changes. Pass either `edits` or `section` (mutually
 exclusive) with `expected_revision` from `get_page`. Each `edits[]` item
@@ -1045,6 +1045,23 @@ against their sanitized view, so private facts and non-world takes are never
 matched, echoed or diffed. The write goes through the same receipts, revision check,
 fences, write-through and grants as `put_page`, with revision-bound editing
 semantics: removing a materialized timeline bullet removes its timeline row.
+A `<REDACTED:pattern>` in the new text stands for the secret the page holds
+there: the secret stays, the receipt says so in `secrets_kept`, and a
+placeholder that fits more than one is refused with nothing saved
+([placeholders in saved text](../guides/write-refusals.md#placeholders-in-saved-text)).
+
+To add text under a heading, omit `expected_revision`: a `section` with `mode`
+`append` or `prepend` and no `occurrence` adds to the page as it is when the
+write lands. Agents that add at the same moment, to one section or to several,
+all keep their text; nothing is replaced. Such a call needs a `request_id`
+(repeating it adds once) and, when the connection reads several sources, a
+`source_id`. A missing heading is refused with the page's headings, unless
+`create_if_missing: true`. Every other edit still needs `expected_revision`.
+
+```json
+→ edit_page {"slug": "projects/example", "source_id": "default", "request_id": "c41d…",
+             "section": {"heading": "Status", "mode": "append", "content": "- Tests are green"}}
+```
 
 Success returns the committed receipt with the new `revision` and `diff`, a
 unified diff of your view capped at 8 KB (`diff_truncated: true` when cut).
@@ -1097,6 +1114,13 @@ remote caller never widens (fail-closed).
 Response: `{ protocol_version, entities, cards[], open_threads[], facts[], entity_facts[], text,
 degraded_reason?, budget_tokens?, budget_used?, dropped_count?, core?, pinned_questions?, withheld?, brief? }`. `text` is the
 envelope-wrapped injectable block, rendered from the packed sets within `budget_tokens`.
+
+When a read failed or ran out of time, or a name is past the limit of 8, one line right
+after the envelope says what is missing from `text` and which call gets it, for example
+`## Not loaded: saved facts (call \`recall\`); cards for 2 of 5 names (call \`entity\` with a name). GBrain may still hold them.`
+Names are counted, never given. A name that was looked up and has no page isn't counted,
+and neither is one whose page the caller may not see: the two always read the same. What was read but did not fit `budget_tokens` is counted in `dropped_count`. A
+budget too small for the line itself gets none.
 
 `entities` scopes cards, threads and `entity_facts`, not the hot facts (the session's recent
 memory), so other facts can appear; `recall` with `entity` reads one entity

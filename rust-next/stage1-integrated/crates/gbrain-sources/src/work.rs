@@ -2,9 +2,10 @@
 
 use crate::{Inner, Push, Source, gone, itself, made_from, names};
 use gbrain_git::{Base, By, Bytes, Changed, File, InGit, Pushed, Remote, Save, hash};
-use gbrain_records::beside::{self, AllWaiting};
+use gbrain_records::beside::{self, AllWaiting, Held};
 use gbrain_records::date_and_time;
 use gbrain_records::files::{Head, OnDisk, Pages, Text, Went};
+use gbrain_records::rebuild::Rebuild;
 use gbrain_records::rows::{Change, Saving};
 use gbrain_records::store::{Error, Result};
 use gbrain_records::withdrawals::FOLDER;
@@ -49,6 +50,12 @@ struct Moved {
     private: BTreeSet<String>,
     /// Those with facts.
     facts: Vec<Went>,
+}
+/// Of its own for each move of the branch and each `whose`: two sources can be folders of one repository.
+fn moved_id(what: &str, at: &str, to: &str, whose: &[&str]) -> String {
+    let short = |c: &str| c[..16.min(c.len())].to_string();
+    let whose = short(&hash(whose.join("\0").as_bytes()));
+    format!("{what}-{}-{}-{whose}", short(to), short(at))
 }
 /// What it says, line by line, without what only marks it.
 fn lines(text: &[u8]) -> BTreeSet<&[u8]> {
@@ -124,6 +131,38 @@ impl Source {
     }
 }
 
+/// Files that Git has got under the names of private pages after saves took those away. A store that is made again reads them after those saves too.
+pub fn came_later(s: &Source, r: &Rebuild, head: &str) -> Result<BTreeSet<String>> {
+    let all = r.waiting();
+    let source = &s.place.source;
+    let paths: Vec<String> = (beside::gone(all, source).into_iter())
+        .map(|g| g.path)
+        .collect();
+    let mut out = BTreeSet::new();
+    for (path, there) in paths.iter().zip(s.repo.read_all(head, &paths)?) {
+        let Some(there) = there else { continue };
+        let names = names(all, source, path);
+        let ours = all.values().filter(|w| w.saving.source == *source);
+        let mut files = ours.flat_map(|w| &w.saving.save.files);
+        let is_ours = files.any(|f| {
+            let bytes = f.bytes.as_ref().filter(|_| names.contains(&f.path));
+            bytes.is_some_and(|b| b.0 == there)
+        });
+        let was = match made_from(all, source, &names) {
+            // One that is gone can't be compared.
+            Some(Base::Commit(c)) if !s.repo.is_part_of(&c, head) => continue,
+            Some(Base::Commit(c)) => s.repo.read_all(&c, std::slice::from_ref(path))?.remove(0),
+            Some(Base::Bytes(b)) => Some(b.0),
+            Some(Base::Nothing) => None,
+            None => continue,
+        };
+        if !is_ours && was.as_ref() != Some(&there) && !r.is_private(source, path, &there)? {
+            out.insert(path.clone());
+        }
+    }
+    Ok(out)
+}
+
 pub fn start(inner: &Arc<Inner>, every: Duration, push: Duration) -> Vec<JoinHandle<()>> {
     let mut threads = Vec::new();
     for name in inner.sources.keys() {
@@ -189,12 +228,14 @@ impl Inner {
         if let Some(head) = head.as_ref().filter(|h| at.as_ref() != Some(h)) {
             self.follow(s, at.as_deref(), head)?;
         }
+        self.free(s)?;
         Ok(head)
     }
     fn try_round(&self, s: &Source) -> Result<bool> {
         loop {
             let at = self.catch_up(s)?;
             self.read_unread(s, at.as_deref())?;
+            self.free(s)?;
             if let Err(Error::Refused(why)) = self.has_its_own(s) {
                 let all = self.engine.waiting(&s.place.source).into_values();
                 let all = all.filter(|w| w.held.is_none());
@@ -301,6 +342,57 @@ impl Inner {
         self.engine.read_files(&h)
     }
 
+    /// Git has another page by now where a private save took one away. That one counts from now on, also if somebody changes it here. If the private one said
+    /// something that is nowhere else, that is kept for somebody to look at.
+    pub(crate) fn free(&self, s: &Source) -> Result<()> {
+        let source = &s.place.source;
+        // There, that save goes to Git too, and both are there to be settled.
+        if self.for_private().contains(source) {
+            return Ok(());
+        }
+        for g in self.engine.look(|all| beside::gone(all, source)) {
+            let v = self.engine.store.snapshot()?;
+            let page = (self.pages.slug(&g.path))
+                .map(|slug| v.unchecked().page_from(source, &slug, &g.path));
+            let page = page.transpose()?.flatten();
+            if page.is_none_or(|p| p.1.is_private()) {
+                continue;
+            }
+            let has_text = g.said.is_some();
+            let file = g.said.map(|said| File {
+                path: g.path.clone(),
+                bytes: Some(said),
+                base: Base::Nothing,
+                from: None,
+            });
+            let whose = [&source[..], &g.path, &g.by].join("\0");
+            let save = Save {
+                id: format!("undone-{}", &hash(whose.as_bytes())[..32]),
+                files: file.into_iter().collect(),
+                who: itself(),
+                with: String::new(),
+                why: format!(
+                    "{} was private and was deleted, and Git has another page of that name now. This is what it said",
+                    g.path
+                ),
+                at: seconds(),
+                settles: Vec::new(),
+                asked: String::new(),
+            };
+            self.keep(Saving {
+                undone: has_text,
+                private: if has_text {
+                    vec![g.path.clone()]
+                } else {
+                    Vec::new()
+                },
+                frees: vec![(g.path, g.by)],
+                ..Saving::new(source, save)
+            })?;
+        }
+        Ok(())
+    }
+
     /// Saves that take a page away whose new source has another one of that name in Git. So the page is back where it was, until somebody settles both.
     fn stays_after_all(&self, s: &Source) -> Vec<String> {
         self.engine.look(|all| {
@@ -400,12 +492,7 @@ impl Inner {
                 from: None,
             };
             let save = Save {
-                id: format!(
-                    "undone-{}-{}-{}",
-                    &to[..16.min(to.len())],
-                    &at[..16.min(at.len())],
-                    &hash(f.path.as_bytes())[..16]
-                ),
+                id: moved_id("undone", at, to, &[source, &f.path]),
                 files: vec![file],
                 who: itself(),
                 with: String::new(),
@@ -417,14 +504,36 @@ impl Inner {
                 settles: Vec::new(),
                 asked: String::new(),
             };
-            let id = save.id.clone();
-            let it = Saving {
+            self.keep(Saving {
                 undone: true,
                 ..Saving::new(source, save)
-            };
-            self.engine.commit(&Change::Save(it), Some(&id))?;
+            })?;
         }
         Ok(())
+    }
+
+    /// Under the first number that is free, because the branch can go the same way twice. A copy that waits already and says the same is enough, for
+    /// example from before a crash.
+    fn keep(&self, mut it: Saving) -> Result<()> {
+        let first = it.save.id.clone();
+        for n in 2.. {
+            // It answers to what was asked also without the files that a purge or a later save took out of it.
+            let is_it = |w: &beside::Waiting| {
+                let s = &w.saving;
+                w.held == it.undone.then_some(Held::Undone)
+                    && (&s.source, s.undone, &s.purges) == (&it.source, it.undone, &it.purges)
+                    && (&s.save.id, &s.save.files) == (&it.save.id, &it.save.files)
+            };
+            if self.engine.look(|all| all.values().any(is_it)) {
+                return Ok(());
+            }
+            if self.known(&it.save.id)?.is_none() {
+                break;
+            }
+            it.save.id = format!("{first}-{n}");
+        }
+        let id = it.save.id.clone();
+        self.engine.commit(&Change::Save(it), Some(&id)).map(|_| ())
     }
 
     /// Nobody meant to take these saves out of the branch. Git's version counts, and what they said is kept for somebody to look at. A purge is done again.
@@ -461,14 +570,13 @@ impl Inner {
                 files.push(file);
             }
         }
-        let short = &to[..16.min(to.len())];
         for (files, what) in [(purges, "purge"), (files, "undone")] {
             if files.is_empty() {
                 continue;
             }
             let is_purge = what == "purge";
             let save = Save {
-                id: format!("{what}-{short}-{}", &at[..16.min(at.len())]),
+                id: moved_id(what, at, to, &[source]),
                 who: itself(),
                 with: String::new(),
                 why: if is_purge {
@@ -483,14 +591,12 @@ impl Inner {
                 asked: String::new(),
                 files,
             };
-            let id = save.id.clone();
             let all = save.files.iter().map(|f| f.path.clone()).collect();
-            let it = Saving {
+            self.keep(Saving {
                 undone: !is_purge,
                 purges: if is_purge { all } else { Vec::new() },
                 ..Saving::new(source, save)
-            };
-            self.engine.commit(&Change::Save(it), Some(&id))?;
+            })?;
         }
         Ok(())
     }

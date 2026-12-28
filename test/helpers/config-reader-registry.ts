@@ -24,7 +24,7 @@ export interface InternalConfigState {
 }
 
 export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
-  { key: 'restore.', prefix: true, reason: 'what each backup restore detached (backup/quarantine.ts, rust-snapshot.ts), one record per restore; backup/restored-sources.ts reads the settings an older restore dropped from a skills source' },
+  { key: 'restore.', prefix: true, reason: 'what each backup restore detached (backup/quarantine.ts), one record per restore; backup/restored-sources.ts reads the settings an older restore dropped from a skills source' },
   { key: 'dedupe.exa_spent_usd', reason: 'the running total gbrain dedupe --exa has paid Exa (entities/evidence/exa.ts); the total cap dedupe.exa_total_cap_usd is checked against it' },
   { key: 'dedupe.exa_cache.', prefix: true, reason: 'one cached Exa answer per query hash (entities/evidence/exa.ts), so a query is never paid for twice' },
   { key: 'dedupe.auto.', prefix: true, reason: 'the per-class switch gbrain dedupe auto --off/--on writes (entities/evidence/auto.ts, dedupe.auto.c2 and dedupe.auto.c7); planAutoLinks reads it' },
@@ -50,10 +50,9 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'onboarding.first_session', reason: 'the first-session suggestion record (onboard/first-session.ts): reservations, delivered sessions and the stop; written only through its compare-and-set, and a hand edit would re-arm or miscount the suggestion' },
   { key: 'onboarding.propose_import', reason: 'the session import decision gbrain onboard --propose offers (onboard/history-import.ts): the one pending preview and the last outcome; written only through its compare-and-set, and a hand edit would import sessions nobody previewed' },
   { key: 'onboarding.install_receipt', reason: 'the install receipt gbrain setup writes when it creates a brain (onboard/setup-history.ts): whether the history import may be offered and what it decided; a hand edit would offer the import on a brain setup did not create' },
-  { key: 'learning.keyless_thin_contacts', reason: 'on a keyless brain, the number of thin pages the owner has recent contact with and what filling them would cost, as the last learning_derive pass counted them (learning/derive.ts); learned reads it, so a hand edit would misreport the note' },
+  { key: 'learning.keyless_thin_contacts', reason: 'the thin pages the owner has recent contact with, as the last learning_derive pass listed them (learning/derive.ts); learned reads it, so a hand edit would misreport the note' },
   { key: 'learning.derive.watermark', reason: 'the newest row time the nightly learning_derive pass has already recorded into the learning ledger (learning/derive.ts); a hand edit would skip items or record them twice' },
   { key: 'maintenance.last_run', reason: 'the free-upkeep run record (steps, cursor, parked items, next due time) that maintenance/run.ts writes after each gbrain maintain --unattended run; maintain --status and doctor read it, so a hand edit would misreport upkeep' },
-  { key: 'enrich_thin.daily_spend', reason: 'the enrich_thin phase\'s running total for the owner\'s day ({day, spent_usd, pages}, cycle/enrich-thin.ts); the daily caps read it, so a hand edit would let the phase spend past cycle.enrich_thin.max_daily_cost_usd or max_daily_pages' },
   { key: 'grade_takes.parse_backoff', reason: 'per-take parse-failure exponential backoff state for grade_takes (cycle/grade-takes-backoff.ts, #10938); config unset clears it' },
   { key: 'maintenance.embed_spend', reason: 'the per-day dollar total the capped upkeep embed step has spent (maintenance/run.ts); the daily cap reads it, so a hand edit would let upkeep spend past maintenance.embed_daily_usd' },
   { key: 'heal.audit', reason: 'the bounded self-heal audit log (last 200 rows, 30 days) that heal-audit.ts writes for each heal; doctor reads it to count a heal\'s consecutive failures, so a hand edit would hide an escalation' },
@@ -83,7 +82,6 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'schema_migration_timeout', reason: 'the last schema migration that ran out of its statement budget, written and cleared by migrate.ts (migration-timeout.ts, #7108)' },
   { key: 'persistence.claim_origins', reason: 'who claimed each source while managed writing is off, a save or a person (persistence/claim-origins.ts); written when a folder is claimed or released' },
   { key: 'persistence.database_only_sources', reason: 'list maintained by gbrain sources writer activate/deactivate; config unset (which takes any key) is the documented escape hatch' },
-  { key: 'persistence.writer_admin_lock', reason: 'writer administration lock written only by gbrain sources writer lock|unlock; generic config writes refuse it' },
   { key: 'projections.lost_rebuild_scan', reason: 'cursor and finished passes of the scan for pages that lost a queued search-text rebuild (page-state/lost-rebuilds.ts)' },
   { key: 'projections.lost_segmented_rebuild_scan', reason: 'the same for pages stored in segments (page-state/lost-rebuilds.ts)' },
   { key: 'persistence.maintenance.last_compaction', reason: 'receipt compaction pass cursor (compaction-pass.ts)' },
@@ -130,7 +128,6 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/policy/approvals.ts', expr: 'bindingKey(binding)', why: 'the one-time approval index key of a binding (policy.approval.by.<digest>, internal policy state under the policy.approval. prefix)' },
   { file: 'src/core/policy/approvals.ts', expr: 'index', why: 'pruneApprovalRecords walks the policy.approval.by.<digest> keys listConfigKeys returns (internal policy state)' },
   { file: 'src/core/ledger/store.ts', expr: 'key', why: 'pruneDispatchedIndex walks the ledger.dispatched.<hash> keys listConfigKeys returns (internal ledger state)' },
-  { file: 'src/core/backup/rust-snapshot.ts', expr: 'quarantine.inventory_key', why: 'the restore.<id>.detached_execution record the Rust store just wrote for this restore (internal restore record)' },
   { file: 'src/core/ledger/store.ts', expr: 'dispatchedKey(replay)', why: 'the open-hold index key of a replayed settle (ledger.dispatched.<hash>, internal ledger state)' },
   { file: 'src/commands/autopilot/install-consent.ts', expr: 'k', why: P },
   { file: 'src/commands/config.ts', expr: 'key', why: 'gbrain config get <key>: the operator names the key' },
@@ -207,13 +204,6 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/questions/auto-think-migration.ts', expr: 'key', why: P },
   { file: 'src/core/questions/phase.ts', expr: 'key', why: P },
   { file: 'src/core/reindex-consent.ts', expr: 'key', why: P },
-  { file: 'src/core/rust-engine/store-members/config.ts', expr: 'key', why: P },
-  // Caller-supplied sync-admission config key, paired with its checkpoint operation and fingerprint.
-  { file: 'src/core/rust-engine/store-members/doctor-checkpoints.ts', expr: 'key', why: P },
-  // The key is readLocalWriterRow's configKey option; localWriterRow (persistence/authority.ts) passes STDIO_MEMBER_KEY (mcp.stdio_member).
-  { file: 'src/core/rust-engine/store-members/persistence.ts', expr: 'brain', why: P },
-  { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'brain', why: P },
-  { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'brain', why: P },
   { file: 'src/core/search/evidence-delivery.ts', expr: 'key', why: P },
   { file: 'src/core/search/evidence-delivery.ts', expr: 'input.configKey ?? RETURN_UNIT_CONFIG_KEY', why: 'per-op return-unit key option (search. prefix), else the registered default' },
   { file: 'src/core/search/mode.ts', expr: 'k', why: P },

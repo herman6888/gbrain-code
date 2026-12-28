@@ -835,13 +835,11 @@ between the commit it tested and the release commit.
   commit carries the same VERSION with unreleased changes, so the gate then
   refuses and names the re-run of the release commit's push Release run.
   Other refs are refused.
-- **Release dry run (Rust engine addon and gbrain binaries):**
-  `gh workflow run release.yml --ref <branch> -f addon_dry_run=true`
-  builds both addons from that branch, writes the manifest and installs the
-  packaged addon on each platform with the real installer. It also runs the
-  `build` job from that branch: the darwin-arm64 and linux-x64 gbrain binaries
-  are compiled and pass every smoke step, then each runs from an empty
-  directory with a fresh home, as a downloaded install does (`--version`,
+- **Release dry run (gbrain binaries):**
+  `gh workflow run release.yml --ref <branch> -f dry_run=true` runs the `build`
+  job from that branch: the darwin-arm64 and linux-x64 gbrain binaries are
+  compiled and pass every smoke step, then each runs from an empty directory
+  with a fresh home, as a downloaded install does (`--version`,
   `init --pglite --no-embedding`, `doctor --json`). It publishes nothing:
   ci-gate and every publishing job are skipped, no attestation is made, and it
   runs in its own concurrency group. Without the input the dispatch is the
@@ -1115,8 +1113,10 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
 <a id="daily-stable-check"></a>
 ### Daily stable check
 
-`.github/workflows/stable-daily.yml` (`scripts/stable-daily.ts`) runs at 05:17 and 13:17 UTC
-and keeps stable between one day and one week behind what matters:
+`.github/workflows/stable-daily.yml` (`scripts/stable-daily.ts`) runs at 05:17, 13:17, 15:17,
+16:17, 17:17, 18:17, 19:17 and 21:17 UTC and keeps stable between one day and one week behind
+what matters. The later runs move stable the same day when the last move, made after 13:17,
+still held the 13:17 run back:
 
 - **Reason first.** It acts only when a merged PR labelled `stable:important` is in a
   published release but not in stable, or stable is more than 7 days old and
@@ -1371,9 +1371,7 @@ Invariants:
   all of it.
 - **Idempotent + self-repairing.** The version job skips when a release for
   `v<VERSION>` already exists with all expected assets (a subset check: an
-  extra asset, such as `gbrain-eval-gates.pin.json`, which
-  `.github/workflows/eval-gates-pin.yml` attaches after the release, does not
-  make it incomplete); a partial release
+  extra asset does not make it incomplete); a partial release
   (tag but no release, or missing assets) is completed on re-run. Racing
   master pushes queue via the `release` concurrency group — a skipped
   intermediate version is fine, latest is what matters.

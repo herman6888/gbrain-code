@@ -7,7 +7,7 @@
  * already named stays, and so does a file of that name GBrain didn't write; the notice then only lists the amounts. What
  * is in `spend-limits.json` is his: the copy only adds the limits that are missing.
  */
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import program from '../../../examples/spend-limits/spend-limits.mjs' with { type: 'text' };
 import { configPath, gbrainPath, saveConfig, type GBrainConfig } from '../config.ts';
@@ -15,6 +15,7 @@ import { CAP_OFF_WORDS } from '../budget/cap-flag.ts';
 import { loadAllowUnpriced } from '../cycle/budget-meter.ts';
 import type { BrainEngine } from '../engine.ts';
 import { acquireFileLockSync, type FileLock } from '../skillpack/file-lock.ts';
+import { isShippedExample } from './example.ts';
 import { exampleProgramPath, readSpendHook, SPEND_HOOK_KEY } from './setting.ts';
 
 /** One entry of spend-limits.json; the program's header explains the fields. */
@@ -42,9 +43,6 @@ export const MOVED_CAPS: Readonly<Record<string, Omit<SpendLimit, 'usd'>>> = {
   'cycle.standing_questions.budget_usd': run('standing_questions', 'questions_refresh', 'questions_pin', 'questions'),
   'cycle.synthesize_concepts.budget_usd': run('synthesize_concepts'),
   'cycle.extract_atoms.budget_usd': run('extract_atoms', 'extract-atoms-drain'),
-  'cycle.enrich_thin.max_cost_usd': { ...run('enrich_thin'), each: 'source' },
-  'cycle.enrich_thin.max_total_cost_usd': run('enrich_thin'),
-  'cycle.enrich_thin.max_daily_cost_usd': day('enrich_thin'),
   'cycle.conversation_facts_backfill.max_cost_usd': { ...run('conversation_facts_backfill'), each: 'source' },
   'cycle.conversation_facts_backfill.max_total_cost_usd': run('conversation_facts_backfill'),
   'cycle.synthesize_people.max_daily_cost_usd': day('synthesize_people'),
@@ -74,7 +72,7 @@ export const SPEND_LIMITS_END = '2027-01-12';
 /** Dollar settings the program can't count, because GBrain doesn't tell it the page, the skill or the share. */
 export const STAY: readonly string[] = ['cycle.skillopt.per_skill_cap_usd', 'embed.max_usd_per_page', 'derive.max_usd_per_page', 'skills.resolver.router_max_usd_per_day', 'decide.budget.remote_share'];
 /** GBrain reads these with `parseFloat`, so `2 usd` limits them to $2. */
-const LENIENT = ['cycle.enrich_thin.max_cost_usd', 'cycle.enrich_thin.max_total_cost_usd', 'cycle.enrich_thin.max_daily_cost_usd', 'cycle.synthesize_people.max_daily_cost_usd', 'autopilot.auto_drain.max_usd_per_day'];
+const LENIENT = ['cycle.synthesize_people.max_daily_cost_usd', 'autopilot.auto_drain.max_usd_per_day'];
 /** Only the queue of a PGLite brain reads these. */
 const PGLITE_ONLY = ['facts.drain_budget_usd', 'facts.drain_daily_budget_usd'];
 /** What GBrain's own limits count for a model without a price: the Sonnet rate. */
@@ -86,10 +84,10 @@ const markerFile = () => gbrainPath('spend-caps-moved.json');
 function readJson<T>(file: string): T | null {
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as T : null;
 }
-function writeFile(file: string, text: string): void {
+function writeFile(file: string, text: string, mode = 0o600): void {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, text, { mode: 0o600 });
+  writeFileSync(tmp, text, { mode });
   renameSync(tmp, file);
 }
 /** Gives `from` the name `file` too, never over a file that is there. */
@@ -208,6 +206,17 @@ const usesExample = (): boolean => {
   return hook !== null && 'argv' in hook && hook.argv.includes(exampleProgramPath());
 };
 
+const EXAMPLE_PROGRAM = program as unknown as string;
+
+/** Replaces a copy of an earlier version the user never changed with this one. */
+export function refreshExampleProgram(): void {
+  const file = exampleProgramPath();
+  try {
+    const text = readFileSync(file, 'utf8');
+    if (text !== EXAMPLE_PROGRAM && isShippedExample(text)) writeFile(file, EXAMPLE_PROGRAM, statSync(file).mode & 0o777);
+  } catch { /* silent-read-ok: no copy here, or a folder nobody can write; the earlier version goes on working */ }
+}
+
 /** config.json as it is now; null when there is none. One nobody can read throws, so it's never replaced. */
 export const readConfigNow = () => readJson<GBrainConfig>(configPath());
 
@@ -219,6 +228,7 @@ export const readConfigNow = () => readJson<GBrainConfig>(configPath());
  * is copied by the next other command.
  */
 export async function moveUserCaps(engine: BrainEngine, config: GBrainConfig, oneShotRead = false): Promise<string | null> {
+  refreshExampleProgram();
   if (oneShotRead && config.autopilot?.nightly_quality_probe?.max_usd === undefined) {
     const stored = await engine.getAllConfig();
     if (![...Object.keys(MOVED_CAPS), ...STAY].some(key => stored[key] !== undefined)) return null;
@@ -248,11 +258,11 @@ export async function moveUserCaps(engine: BrainEngine, config: GBrainConfig, on
   let kept: SpendLimit[];
   let installed = usesExample();
   try {
-    if (!installed && existsSync(exampleProgramPath()) && readFileSync(exampleProgramPath(), 'utf8') !== program as unknown as string) {
+    if (!installed && existsSync(exampleProgramPath()) && readFileSync(exampleProgramPath(), 'utf8') !== EXAMPLE_PROGRAM) {
       finish();
       return `You set spending limits in GBrain: ${list}. ${later} They weren't copied to a program of your own, because ${exampleProgramPath()} exists and isn't GBrain's example; GBrain didn't run or change it. If it is your spending program, put the amounts into it and run: ${setIt} ${UNCOPIED}${rest ? ` ${rest}` : ''}`;
     }
-    if (!existsSync(exampleProgramPath())) writeFile(exampleProgramPath(), program as unknown as string);
+    if (!existsSync(exampleProgramPath())) writeFile(exampleProgramPath(), EXAMPLE_PROGRAM);
     kept = addLimits(limits);
     if (!installed) {
       await (await import('./hook.ts')).testSpendHook(argv);

@@ -33,6 +33,7 @@ import { sanitizeRemoteBody } from '../remote-body.ts';
 import { getContentFlag } from '../quarantine.ts';
 import { fileHeldField, readHeldPages } from '../persistence/held-reads.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
+import { answersFit } from '../search/answer-size.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, ownerFenceView, resolveExcludePrivatePages, isPrivatePage, findPrivateOnlySlugs, isPrivatePageForCaller } from '../search/private-visibility.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
@@ -254,7 +255,7 @@ const get_page: Operation = {
     }
     if (segmented) throw await segmentedFullReadError(ctx, page, req, { ...pin, revision: snapshot!.revision });
     const projected = projectGetPage(visibleBody, {
-      revision: snapshot!.revision, tags, includeContent, contentOnly, resolved_slug, content_flag, quarantined, trust: readable.trust, saved_claims: await savedClaimsOf(ctx.engine, page, visibleBody, readable.trust), ...quoteFlags, remote: appliesRemoteReadPolicy(ctx.remote),
+      revision: snapshot!.revision, tags, includeContent, contentOnly, resolved_slug, content_flag, quarantined, trust: readable.trust, saved_claims: await savedClaimsOf(ctx.engine, page, visibleBody, readable.trust), ...quoteFlags, remote: appliesRemoteReadPolicy(ctx.remote), bodyOnce: answersFit(ctx),
       ...(timelineEntries ? { timeline_entries: timelineEntries } : {}),
       ...fileHeld,
     });
@@ -386,7 +387,7 @@ const put_page: Operation = {
     }
     (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
     const { copyWriteAdvisoryMarkers } = await import('../persistence/page-advisories.ts');
-    return submitPageMutation(ctx, { operation: 'put_page', params: p, unsourcedForkGuard: true, includeDanglingLinks: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, sourceId, p, await withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result))));
+    return submitPageMutation(ctx, { operation: 'put_page', params: p, sentText: {}, unsourcedForkGuard: true, includeDanglingLinks: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, sourceId, p, await withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result))));
   },
   cliHints: { name: 'put', positional: ['slug'], stdin: 'content' },
 };
@@ -570,7 +571,7 @@ const capture: Operation = {
       return { dry_run: true, action: 'capture', slug: p.slug };
     }
     (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
-    return submitPageMutation(ctx, { operation: 'capture', params: p, unsourcedForkGuard: true, includeDanglingLinks: true });
+    return submitPageMutation(ctx, { operation: 'capture', params: p, sentText: {}, unsourcedForkGuard: true, includeDanglingLinks: true });
   },
 };
 

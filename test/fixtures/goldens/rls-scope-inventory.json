@@ -418,12 +418,12 @@
       },
       "deletePage#default": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -5239,6 +5239,7 @@
         "upsertWriteGateReceipt": "none",
         "vacuumPurgedTables": "none",
         "vectorIterativeScanSupported": "none",
+        "vectorSearchEstimates": "none",
         "withReservedConnection": "none",
         "withScopedReadTransaction": "none",
         "wordLexemes": "none",

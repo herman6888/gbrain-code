@@ -139,7 +139,7 @@ export async function loadSession(
 ): Promise<ArchiveConversation | null> {
   let meta: ParsedSession['meta'] | undefined;
   let metaNewest = '';
-  const bases = new Set<string | undefined>();
+  const bases = new Set<ParsedSession['meta']['ownerBasis']>();
   const seen = new Map<string, TranscriptMessage>();
   const seenIdx = new Map<string, number>();
   const turns: ScanOnlyTurns = new Map();
@@ -156,7 +156,10 @@ export async function loadSession(
     })) {
       if (session.meta.harness !== harness || session.meta.sessionId !== sessionId) continue;
       await opts.pinDays?.(session);
-      bases.add(session.meta.ownerBasis);
+      // #12768: a file with only a teammate's messages says nothing about the turns in the session's other files. A tool's
+      // result is a user-role turn too, so where nobody typed (`savedOwnerBasis`) such turns don't count.
+      const onlyAgents = session.messages.some(m => m.fromAgent) && (session.meta.savedOwnerBasis !== undefined || !session.messages.some(m => m.role === 'user' && !m.fromAgent));
+      if (session.meta.ownerBasis || !onlyAgents) bases.add(session.meta.ownerBasis);
       const last = session.messages[session.messages.length - 1]?.timestamp ?? '';
       if (!meta || last > metaNewest) { meta = session.meta; metaNewest = last; }
       for (const m of session.messages) {
@@ -190,9 +193,9 @@ export async function loadSession(
   }
   if (!meta || messages.length === 0) return null;
   // GST-3216: the user turns are the owner's only when every file of the session says so on the same signal.
-  if (bases.size !== 1) { const { ownerBasis: _mixed, ...rest } = meta; meta = rest; }
+  const { ownerBasis: _own, ...rest } = meta, [basis] = bases;
   messages.sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
-  const session = { meta, messages, ...(filteredIds.size ? { filteredMessageIds: [...filteredIds] } : {}) };
+  const session: ParsedSession = { meta: { ...rest, ...(bases.size === 1 && basis ? { ownerBasis: basis } : {}) }, messages, ...(filteredIds.size ? { filteredMessageIds: [...filteredIds] } : {}) };
   setScanOnlyTurns(session, turns);
   setFilteredMessages(session, removed.filter(m => !seen.has(archiveMessageId(m))));
   return { harness, conversationKey: sessionId, session, via: 'file' };

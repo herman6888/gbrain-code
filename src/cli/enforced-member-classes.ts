@@ -48,6 +48,8 @@ const REFUSED_OPS = [
   'volunteer_context', 'wanted_pages', 'storage_find', 'storage_get', 'storage_list', 'library_list', 'library_cite',
   // GST-2988: originals of redacted secrets are the brain owner's, never an enforced member's
   'reveal_secret',
+  // paying with the owner's saved card is asked for by the owner's agents, never by an enforced member
+  'request_purchase', 'purchase_status',
   // hidden operations: no CLI path reaches them (their CLI names are CLI-only commands or gbrain call)
   'advisor', 'code_blast', 'code_callees', 'code_callers', 'code_def', 'code_flow', 'code_refs', 'find_anomalies',
   'find_experts', 'find_orphans', 'get_recent_salience', 'sources_list', 'sources_resolve_path', 'sources_status', 'think',
@@ -118,7 +120,7 @@ export const CLI_COMMAND_CLASSES: Readonly<Record<string, EnforcedClass | Enforc
     'friction', 'claw-test', 'report', 'apply-migrations', 'repair-jsonb', 'skillpack-check', 'compile-context',
     'smoke-test', 'dream', 'decide', 'facts', 'projections', 'append', 'capture', 'forget', 'call', 'mcp', 'import', 'access',
     'export', 'files', 'embed', 'serve', 'sweep', 'config', 'pricing', 'migrate', 'retrieval-upgrade', 'eval', 'jobs', 'agent',
-    'book-mirror', 'extract', 'extract-conversation-facts', 'enrich', 'features', 'autopilot', 'graph-query',
+    'book-mirror', 'extract', 'extract-conversation-facts', 'features', 'autopilot', 'graph-query',
     'reconcile-links', 'repair', 'diag', 'orphans', 'maintain', 'reindex', 'salience', 'anomalies', 'feedback', 'status',
     'advisor', 'conversation-parser', 'edges-backfill', 'whoknows', 'identity', 'brainstorm', 'lsd', 'skillopt', 'calibration',
     'transcripts', 'models', 'takes', 'onboard', 'founder', 'profile', 'think', 'notability-eval', 'waiting', 'loops', 'household',

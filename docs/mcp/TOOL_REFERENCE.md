@@ -18,7 +18,7 @@ Search and query rows are lean for remote callers by default; see [Search and qu
 | `verbs` | 7 | Frozen [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md) quickstart verbs only. |
 | `core` | 25 | Pure memory tools (<5K tokens, Codex default; no `request_tools`). |
 | `starter` | 37 | Daily-driver memory tools plus `request_tools` discovery (documented below). |
-| `full` | 205 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
+| `full` | 207 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
 
 ## Opt-in packs
 
@@ -163,17 +163,17 @@ MEMORY VERB (v1): "what changed since T" for heartbeats — pages updated after 
 
 **Surfaces:** `core`, `starter`, `full` · **Scope:** `write` · **Area:** `pages` · **Hints:** mutating, idempotent
 
-Change part of an existing page without resending it: prefer this over put_page for small changes to large pages. Pass expected_revision from get_page and either edits (1 to 50 ordered replacements; each old_text matches once by default, or pass expect_matches 1..100 for exact non-overlapping multi-replace) or section ({heading, mode: replace|append|prepend, content, occurrence?, create_if_missing?}) resolved over the same ATX heading scanner as get_page section:. Protected takes and facts fences never match (edit_protected_span / protected_fence_in_section; use takes_* or remember/forget). All edits publish together or none do on inline and segmented pages, through the same receipts, fences and write-through as put_page. Returns the new revision and a unified diff of your view (at most 8 KB). Refusals name the edit or heading; a stale revision returns revision_conflict with current_revision. Retain request_id and repeat identical arguments after a pending receipt.
+Change part of an existing page without resending it: prefer this over put_page for small changes to large pages. Pass expected_revision from get_page and either edits (1 to 50 ordered replacements; each old_text matches once by default, or pass expect_matches 1..100 for exact non-overlapping multi-replace) or section ({heading, mode: replace|append|prepend, content, occurrence?, create_if_missing?}) resolved over the same ATX heading scanner as get_page section:. A section append or prepend without occurrence may omit expected_revision: it adds to the page as it is, so agents adding at the same moment all keep their text. It then needs request_id, and source_id when the connection reads several sources. Protected takes and facts fences never match (edit_protected_span / protected_fence_in_section; use takes_* or remember/forget). All edits publish together or none do on inline and segmented pages, through the same receipts, fences and write-through as put_page. Returns the new revision and a unified diff of your view (at most 8 KB). Refusals name the edit or heading; a stale revision returns revision_conflict with current_revision. Retain request_id and repeat identical arguments after a pending receipt.
 
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
 | `slug` (required) | string | starter | Slug of the existing page to edit. |
-| `expected_revision` (required) | string | starter | The `revision` from get_page (include_content:true, section, or body:'none'). The edit is refused if the page changed since. |
+| `expected_revision` | string | starter | The `revision` from get_page (include_content:true, section, or body:'none'). The edit is refused if the page changed since. Optional only for section append or prepend without occurrence. |
 | `edits` | `Array<object { old_text, new_text, expect_matches }>` | starter | 1 to 50 replacements, applied in order and all or nothing (mutually exclusive with section). Each item takes old_text, new_text, and optional expect_matches (1..100, callable on starter via the reviewed nested-param allowance). |
 | `section` | object { heading, mode, content, occurrence, create_if_missing } | starter | Edit one Markdown ATX heading section by name (mutually exclusive with edits and within): {heading, mode: 'replace'\|'append'\|'prepend', content, occurrence?, create_if_missing?}. Duplicate headings require explicit 1-based occurrence; create_if_missing appends a new ## heading before <!-- timeline -->. |
 | `within` | object { byte_start, byte_end } | starter (callable) | Match only in this stored-body range: edit_target's byte_start/byte_end from a get_page window read. |
 | `source_id` | string | starter | Source to mutate. Defaults to the selected source. Remote callers may only use their current write source. |
-| `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
+| `request_id` | string | starter | Caller-generated UUID for this write; required when expected_revision is omitted. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
 | `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 | `reason` | string | full only | Why this change, one line (max 500 chars); kept in page history. |
 | `refuse_lowering` | boolean | starter (callable) | Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written. |
@@ -299,8 +299,8 @@ Read a page by slug (supports optional fuzzy matching). Slug aliases left by ren
 | --- | --- | --- | --- |
 | `slug` (required) | string | starter | Page slug |
 | `fuzzy` | boolean | full only | Enable fuzzy slug resolution (default: false) |
-| `include_content` | boolean | starter | Include the canonical serialized `content` field (frontmatter + body + timeline sentinel) for lossless get→edit→put_page round-trips. Default false — it roughly duplicates compiled_truth + timeline, so read-only callers should not pay for it. |
-| `content_only` | boolean | full only | With include_content: true, return only the round-trip fields: `slug`, `source_id`, `type`, `title`, `revision`, `tags` and `content` (plus `deleted_at`, `resolved_slug`, `content_flag`, `file_held` and `timeline_entries` when they apply), without the duplicate compiled_truth / timeline / frontmatter. Ignored without include_content. To write back, send `content` to put_page with this `source_id` and `revision` as expected_revision: on a multi-source brain the same slug can live in several sources, and a write without source_id goes to your default source. |
+| `include_content` | boolean | starter | Include the canonical serialized `content` field (frontmatter + body + timeline sentinel) for lossless get→edit→put_page round-trips. Default false. An agent gets the page text once: with this set, compiled_truth and timeline are left out, because `content` holds both. gbrain's own CLI and a host with `mcp.result_rows: full` get every field. |
+| `content_only` | boolean | full only | With include_content: true, return only the round-trip fields: `slug`, `source_id`, `type`, `title`, `revision`, `tags` and `content` (plus `deleted_at`, `resolved_slug`, `content_flag`, `file_held` and `timeline_entries` when they apply), without the page's other metadata. Ignored without include_content. To write back, send `content` to put_page with this `source_id` and `revision` as expected_revision: on a multi-source brain the same slug can live in several sources, and a write without source_id goes to your default source. |
 | `body` | string (`auto`, `full`, `none`, `outline`, `window`) | starter (callable) | auto: whole up to 256 KB, else outline + window; a window's edit_target is edit_page `within`. none: revision + size + tail_sha256 (append_page expected_tail_sha256). |
 | `lines` | object { from, count } | starter (callable) | Window: 1-based lines. |
 | `bytes` | object { offset, length } | starter (callable) | Window: UTF-8 bytes of size.total_bytes, not body_bytes (snapped to a line start). |
@@ -468,6 +468,7 @@ Like `search`, every call also reports how many pages match the query's keywords
 | `image_mime` | string | full only | MIME type for the image bytes (auto-derived from path on CLI; required when calling op directly). |
 | `limit` | number | starter | Max results. Omitted or 0 resolves from the active search mode (10 conservative / 25 balanced / 50 tokenmax by default, or the configured `search.searchLimit` override) — for both text queries and image-similarity queries (`image` param). |
 | `offset` | number | starter | Skip first N results (for pagination) |
+| `cursor` | string | starter (callable) | From the "Next part" line. |
 | `types` | string[] | starter | Filter results to pages whose `type` is in this list (e.g. ['person','company']). CLI: --types person,company. Applied at SQL level on every retrieval leg — the same filter `whoknows` uses. Stacks with all other filters. |
 | `where` | object | full only | Frontmatter equality, e.g. {status: "active"}; a list matches any. |
 | `snippet_chars` | number | full only | Cap each result's chunk_text at N characters (a "… [truncated]" marker names the get_page recovery move). 0 forces full text. Unset: subagent tool loops default to the agent.search_snippet_chars config (300; 0=full); every other caller gets full text. A row widened by `search.long_page_unit` (`delivered: {unit, reason: "long_page"}`) is exempt and comes back whole; every other row is still cut. |
@@ -529,6 +530,7 @@ MEMORY VERB (v1): retrieve saved facts/snippets — the protocol read verb. Filt
 | `return_window` | number | full only | Neighbor chunks on each side for return_unit 'window' (integer 1-3, default 1). |
 | `include_meta` | boolean | starter | Restore full `delivered` token accounting, happy-path `delivery`, and full `_meta` diagnostics on remote MCP (does not enable `_meta.brain_hot_memory`). |
 | `min_trust` | string (`user_confirmed`, `operator_curated`, `tool_observed`, `agent_written`, `unknown`, `external_untrusted`) | full only | Lowest trust tier to return (the connection floor still applies). |
+| `cursor` | string | starter (callable) | From the "Next part" line. |
 | `max_chars` | integer | starter (callable) | Cap on fact (then results) text, 200-12000; whole items only, truncated says if cut. |
 | `libraries` | string[] | starter (callable) | Scope search to specific reference library slugs. |
 | `include_libraries` | boolean | starter (callable) | Include attached reference libraries (default true; pass false for personal brain only). |

@@ -32,6 +32,14 @@ regexes = [
 ]
 
 [[allowlists]]
+description = "Synthetic relay public key used by the flag-parsing test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/relay-v2-mailbox\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^--hN9ztQC6rqR0ztFD5_40nnTCXBzNltB3anOJtC7dk$''']
+
+[[allowlists]]
 description = "Exact synthetic nonfunctional credentials used by mount/init redaction tests"
 targetRules = ["generic-api-key"]
 condition = "AND"
@@ -60,14 +68,6 @@ description = "Migration golden: sha256 digests of migration helper function bod
 targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''^test/fixtures/goldens/migrations/records\.json$''']
-regexTarget = "secret"
-regexes = ['''^[0-9a-f]{64}$''']
-
-[[allowlists]]
-description = "Generated shadow adapter table: one sha256 digest per adapter file, keyed by file path"
-targetRules = ["generic-api-key"]
-condition = "AND"
-paths = ['''^src/shadow/adapter-digests\.generated\.ts$''']
 regexTarget = "secret"
 regexes = ['''^[0-9a-f]{64}$''']
 

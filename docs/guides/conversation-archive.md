@@ -364,6 +364,25 @@ Three OpenClaw limits to know:
   so the earlier messages stay. When neither holds a message the day page already has, the
   [rule below](#when-a-tool-shortens-its-chat-file) applies.
 
+## When you delete a day
+
+Delete the page of a day and the archive does not save that day of that chat again: not when the chat goes on that day,
+not on a backfill, and not after the deleted page is purged. Of a long day split into parts, deleting one part is enough.
+The chat file on your computer stays, and so do the chat's other days. `run` reports the day as `deleted`, `status` lists
+it, and the day index leaves it out.
+
+- `gbrain restore <slug> --source-id <archive source> --force` brings the page back while it can be restored, and the day goes on growing.
+  The next upkeep also adds what was said that day while the page was gone, if the chat file still exists.
+- `gbrain transcripts archive allow <slug>` lets the archive save the day again from the chat file, at the next upkeep or backfill.
+- A page removed with `--purge` needs `gbrain pages unpurge <slug> --source <archive source>` instead. The next upkeep saves the day again.
+- An earlier version could save a purged day again. That page stays as it is until you decide, since somebody may have
+  written on it: `run`, `gbrain doctor` and `status` say it is still there. `status` tells you to read it first, how to
+  remove it for good, and that you can leave it: the archive doesn't change it. `gbrain pages unpurge` lets the archive
+  write the whole day again in its place, what you purged included.
+- In a Git checkout gbrain can't tell a page the archive saved again from a copy you put there yourself, say one you
+  cleaned, so it names yours too. Leave it if it's yours.
+- In a source kept in a Git checkout, a file you removed counts as deleted once that source has synced.
+
 ## When a tool shortens its chat file
 
 A saved turn stays on its page when the chat file no longer holds it. Tools shorten their own chat files. Grok replaces the
@@ -388,10 +407,23 @@ prints `kept: N saved turn(s) that the chat files no longer hold`.
 - A secret that the page shows as `<REDACTED:...>` stays redacted when the turn that gave it away is no longer in the
   file. For this, gbrain records for each such message hashes of its text and where the secret stands in it. The record
   holds neither the text nor the secret, and a password that is easy to guess is behind a slow, salted hash.
+- A login that looks like an email address stays redacted in later messages too, on any day of the chat, also when the
+  message that named it is gone from the file. For this, gbrain records its length and a slow, salted hash of it. Every
+  other address stays readable.
 - A page that an older gbrain version saved has no such record. If the chat was shortened before the upgrade, gbrain
   recognizes a redacted message by the words around the secret and by its minute. In a Grok chat that is not always
   possible for a password that is short or has no digit, so an import can put that password on the page. A single
   word sent in the same minute as a redacted one can be redacted by mistake.
+- Version 0.60.890.0 redacted every email address. If the chat lost the message with a login before you upgraded, gbrain
+  can't tell which address was the login. It then redacts all addresses in what it adds to that chat, except those the
+  chat's pages already show. The tool's own chat file still has them. A lost message that only speaks of a password
+  ("Can somebody reset the password of alice@acme-example.test?") or names an address does not count: all other
+  addresses come back.
+- If a chat began before the first day gbrain saved, a saved day of it is gone, or more than two days in a row between
+  saved ones were never archived, gbrain can't know what was said there. A message that already shows a redacted address
+  keeps it then, and new messages stay readable.
+- Version 0.60.892.0 could redact every address of a shortened chat. `gbrain transcripts archive backfill --from <day>`
+  brings them back where the chat file still has the text.
 - Turns that an earlier version already removed come back only if the tool still has them. gbrain cannot rebuild them
   from a shortened file.
 

@@ -29,7 +29,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { MAX_TURN_TEXT_CHARS } from '../facts/extract.ts';
 import type { runFactsPipeline } from '../facts/backstop.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
@@ -38,8 +38,8 @@ import { classifyNoiseTurn, projectSpansOntoSlice, type AgentNoiseScrubberMode }
 import { findSessionStartPullSpans, projectTextSpans } from './ambient-recall-strip.ts';
 import { VERSION } from '../../version.ts';
 import {
-  CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED, CORPUS_FAILURE_SUFFIX, corpusFailureJson, corpusFailureStopped, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
-  corpusFileCompletion, corpusFileFinished, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord,
+  CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED, CORPUS_FAILURE_SUFFIX, corpusFailureJson, corpusFailureStopped, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP,
+  corpusFileCompletion, corpusFileFinished, corpusFileSessionId, corpusFileStamp, parseCorpusProgress, parseWbFileName, readCorpusFailure, sessionCorpusFileName, type CorpusFailureRecord,
 } from './corpus-segments.ts';
 import { breakStaleLock, corpusLockText, corpusMarksAreOwn, replaceFile } from './corpus-marks.ts';
 
@@ -57,7 +57,6 @@ export const CORPUS_PROGRESS_LEASE_STALE_MS = 60 * 60 * 1000;
 const LOCK_STALE_MS = 30_000;
 const LOCK_ATTEMPTS = 40;
 const LOCK_RETRY_MS = 25;
-const MAX_RECORDED_TURNS = 20_000;
 const MAX_ENTITY_SLUGS = 500;
 
 type PipelineResult = Awaited<ReturnType<typeof runFactsPipeline>>;
@@ -83,6 +82,7 @@ export interface CorpusFileStat {
 export interface CorpusProgress {
   version: 1;
   generation: number;
+  /** Every turn read so far, never shortened: a turn missing here is read and paid for again on every sweep. */
   turns: Array<{ start: number; end: number; sha256: string }>;
   continuation: { turn_sha256: string; stripped_offset: number } | null;
   windows_done: number;
@@ -294,6 +294,24 @@ export async function readCorpusProgress(full: string): Promise<CorpusProgress |
   }
 }
 
+/**
+ * The turns at the start of a new file that the model already got from the session's own file. A session closed and opened
+ * again is saved from the same start a second time: by its next compaction, or under the source that was found since
+ * (#13871). What was read into another source is read again for this one, and so is what no model has answered (#6786).
+ */
+async function readInSessionFile(full: string, turns: CorpusTurn[], source?: CorpusProgressSource): Promise<Pick<CorpusProgress, 'turns' | 'entity_slugs'> | null> {
+  const name = basename(full);
+  for (const stamp of new Set([corpusFileStamp(name), CORPUS_UNRESOLVED_STAMP])) {
+    const file = join(dirname(full), sessionCorpusFileName(corpusFileSessionId(name), stamp));
+    const progress = file === full ? null : await readCorpusProgress(file).catch(() => null); // silent-read-ok: without that record the new file is read from its start, as before
+    if (!progress || (source && progress.source && (progress.source.id !== source.id || progress.source.incarnation !== source.incarnation))) continue;
+    const saved = parseCorpusTurns(await readFile(file, 'utf8').catch(() => ''));
+    const read = saved.slice(0, resumePoint(saved, { ...rewindNonTerminal(progress), generation: 0 }).turn);
+    if (read.length > 0 && read.length <= turns.length && read.every((t, i) => t.sha256 === turns[i].sha256)) return { turns: mergeTurns([], read), entity_slugs: progress.entity_slugs };
+  }
+  return null;
+}
+
 /** The earliest file time trusted as when a session was written. */
 const MIN_FACT_TIME_MS = Date.UTC(2000, 0, 1);
 /** Clock skew a future file time may carry and still be trusted. */
@@ -396,7 +414,7 @@ export async function adoptFinishedCorpusFile(full: string): Promise<boolean> {
   const turns = parseCorpusTurns(raw);
   const written = await updateProgress(full, (cur) => cur ? null : {
     ...freshProgress(),
-    turns: turns.slice(-MAX_RECORDED_TURNS).map(({ start, end, sha256: h }) => ({ start, end, sha256: h })),
+    turns: turns.map(({ start, end, sha256: h }) => ({ start, end, sha256: h })),
     finished: st,
   });
   return written !== null;
@@ -441,14 +459,14 @@ export async function retireCorpusTurns(full: string, hashes: readonly string[])
     const added = hashes.filter((h) => !known.has(h));
     const retired = new Set(cur?.retired_turns ?? []);
     if (cur && added.length === 0 && hashes.every((h) => retired.has(h))) return null;
-    return { ...(cur ?? freshProgress()), turns: [...(cur?.turns ?? []), ...added.map((h) => ({ start: 0, end: 0, sha256: h }))].slice(-MAX_RECORDED_TURNS),
+    return { ...(cur ?? freshProgress()), turns: [...(cur?.turns ?? []), ...added.map((h) => ({ start: 0, end: 0, sha256: h }))],
       retired_turns: mergeRetired(cur, hashes) };
   });
   return written !== null || (await readCorpusProgress(full)) !== null;
 }
 
 function mergeRetired(cur: CorpusProgress | null, hashes: readonly string[]): string[] {
-  return [...new Set([...(cur?.retired_turns ?? []), ...hashes])].slice(-MAX_RECORDED_TURNS);
+  return [...new Set([...(cur?.retired_turns ?? []), ...hashes])];
 }
 
 /** #6091: turns that must never reach extraction, wherever a rewrite puts them. */
@@ -459,7 +477,7 @@ export function retiredTurns(progress: CorpusProgress | null): ReadonlySet<strin
 function mergeTurns(recorded: CorpusProgress['turns'], turns: CorpusTurn[]): CorpusProgress['turns'] {
   const known = new Set(recorded.map((t) => t.sha256));
   const added = turns.filter((t) => !known.has(t.sha256)).map(({ start, end, sha256: h }) => ({ start, end, sha256: h }));
-  return [...recorded, ...added].slice(-MAX_RECORDED_TURNS);
+  return [...recorded, ...added];
 }
 
 /** A failed window is retried on the next sweep, then after this delay, doubling per failure (10, 20, 40 minutes). */
@@ -754,16 +772,17 @@ export async function runCorpusWindows(opts: {
   const owner = `${process.pid}:${randomUUID()}`;
   const now = Date.now();
   let sourceChanged = false;
+  const turns = parseCorpusTurns(opts.raw);
+  const read = await readCorpusProgress(full) ? null : await readInSessionFile(full, turns, source);
   let state = await updateProgress(full, (cur) => {
     if (source && cur?.source && (cur.source.id !== source.id || cur.source.incarnation !== source.incarnation)) {
       sourceChanged = true;
       return null;
     }
     if (cur?.lease && cur.lease.owner !== owner && now - cur.lease.at < CORPUS_PROGRESS_LEASE_STALE_MS) return null;
-    return { ...(cur ? rewindNonTerminal(cur) : freshProgress()), ...(source && !cur?.source ? { source } : {}), lease: { owner, at: now } };
+    return { ...(cur ? rewindNonTerminal(cur) : { ...freshProgress(), ...read }), ...(source && !cur?.source ? { source } : {}), lease: { owner, at: now } };
   });
   const scrubOpts = { scrubberMode: opts.scrubberMode ?? ('on' as const) };
-  const turns = parseCorpusTurns(opts.raw);
   if (!state) {
     const cur = await readCorpusProgress(full).catch(() => null);
     const remaining = planCorpusWindows(turns, resumePoint(turns, cur), MAX_TURN_TEXT_CHARS, retiredTurns(cur), scrubOpts).filter((w) => w.text).length;
@@ -811,7 +830,7 @@ export async function runCorpusWindows(opts: {
         const slugs = r ? [...new Set([...cur.entity_slugs, ...r.entity_slugs])].slice(-MAX_ENTITY_SLUGS) : cur.entity_slugs;
         return {
           ...cur,
-          turns: [...cur.turns, ...finishedTurns.map(({ start, end, sha256: h }) => ({ start, end, sha256: h }))].slice(-MAX_RECORDED_TURNS),
+          turns: [...cur.turns, ...finishedTurns.map(({ start, end, sha256: h }) => ({ start, end, sha256: h }))],
           continuation: win.endOffset === null ? null : { turn_sha256: turns[win.endTurn].sha256, stripped_offset: win.endOffset },
           windows_done: cur.windows_done + (r ? 1 : 0),
           finished: isLast ? fileStat : null,

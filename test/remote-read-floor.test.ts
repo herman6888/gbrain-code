@@ -15,14 +15,9 @@ import { privatePagesFilterFragment, privateProvenanceFilterFragment, remoteProv
 
 /** file, enclosing top-level declaration, fragment: why it stays plain. */
 const PLAIN: Record<string, string> = {
-  'src/core/rust-engine/relationship-refresh.ts relationshipRefreshContext privatePagesFilterFragment': 'write-side refresh classification: captures caller-independent origin policy before native link writes; the transaction rebuilds relationship state after mutation and serves no remote reader',
   'src/core/engine-sql/belief-purge-ledger.ts listPurgeCarrierVersions privatePagesFilterFragment': 'purge maintenance: classifies version carriers with the caller-independent world flag under withoutCallerAccess',
   'src/core/engine-sql/list-reads.ts readChatCensusRows privatePagesFilterFragment': 'world census classification: hidePrivate counts world-readable chat pages under withoutCallerAccess, not a caller-specific remote grant',
   'src/core/engine-sql/page-visibility.ts readPageWorldVisible privatePagesFilterFragment': 'world-flag read: renders withoutCallerAccess; this is not the caller read gate',
-  'src/core/rust-engine/store-members/belief-purge-ledger.ts listPurgeCarrierVersions privatePagesFilterFragment': 'purge maintenance: native version-carrier world classification renders withoutCallerAccess',
-  'src/core/rust-engine/store-members/link-evidence.ts readLinkRelationshipEvidence privatePagesFilterFragment': 'write-side classification: native relationship evidence renders a caller-independent world flag under withoutCallerAccess; this is not a remote caller grant',
-  'src/core/rust-engine/store-members/list-reads.ts readChatCensusRows privatePagesFilterFragment': 'world census classification: native hidePrivate predicate renders withoutCallerAccess, matching SQL world counts',
-  'src/core/rust-engine/store-members/page-visibility.ts readPageWorldVisible privatePagesFilterFragment': 'world-flag read: explicit restricted anonymous caller replaces ambient access; remote caller gates use readCallerPageAccess',
 
   'src/core/trust/hidden-inputs.ts hiddenPageSql privatePagesFilterFragment': 'write-side: whether what is made from a page is saved private, under withoutCallerAccess; never a remote read',
   'src/core/trust/hidden-inputs.ts hiddenInputSql privatePagesFilterFragment': 'write-side and maintenance: whether an input of a written page is world-readable, under withoutCallerAccess; never a remote read',
@@ -30,6 +25,7 @@ const PLAIN: Record<string, string> = {
   'src/core/engine-sql/trust-tier-reads.ts listValidTimeIdentities privatePagesFilterFragment': 'the world flag of the page; the read itself is gated by privatePagesFilterForCaller',
   'src/core/engine-sql/link-temporal.ts readLinkRelationshipEvidence privatePagesFilterFragment': 'write-side: records whether a link origin is public',
   'src/core/engine-sql/belief-state.ts readBeliefStateRows privatePagesFilterFragment': 'the ledger and purge read the stored world visibility, not a caller view',
+  'src/core/brain-copy/read-postgres.ts openPage privatePagesFilterFragment': 'classification: gbrain engine copy, a local CLI command, reads the whole brain and marks what is private in the copy; it hides nothing and serves no caller',
   'src/commands/sources-add-next.ts noGrantFloorNext privatePagesFilterFragment': 'local CLI hint after sources add; never a remote read',
   'src/core/ai/decide/egress.ts visibleItems privatePagesFilterFragment': 'egress policy: which pages may leave the machine, judged as world',
   'src/core/belief/backfill.ts preparePage privatePagesFilterFragment': 'maintenance: stamps the ledger visibility of each page',
