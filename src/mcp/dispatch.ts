@@ -81,8 +81,9 @@ import { paidCallerId, paidCallsOffAtStart, paidCallsOffNotice, withPaidCallsOff
 import { withSpendRun } from '../core/spend-hook/setting.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
+import { readHomeSource } from '../core/source-id.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
-import { fitRows, FITTED_TOOLS, nextRowsCall, partOfPageLine, recallLine, takeRowsCursor, type RowsCursor } from './answer-fit.ts';
+import { fitRows, FITTED_TOOLS, moreMatchesLine, nextRowsCall, partOfPageLine, recallLine, takeRowsCursor, type RowsCursor } from './answer-fit.ts';
 import { answerBytes, namesSize } from '../core/search/answer-size.ts';
 import { targetInPart, type ExplainTargetDiagnosis } from '../core/search/explain-target.ts';
 import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
@@ -1027,8 +1028,8 @@ export async function dispatchToolCall(
 ): Promise<ToolResult> {
   // #6721: a read op answers every config read from one snapshot of the table (config-snapshot.ts); a write reads config live, so it sees its own writes. GBRA-156: and reads the brain identity and each local writer's credential once for its
   // pre-submission checks. GBRA-156: a remote read sees private pages only in the sources its grant names under private_pages: granted_sources; GBRA-575: private facts under private_facts, only on a credential's own read (no audience, actor, scope
-  // read or enforced member). Writes, local callers and every path outside this call keep the empty set, so they hide or see exactly what they did. context_pack and delta stay world-only for every caller unless a trusted local one passes
-  // include_private, so no grant widens them. GBRA-498: a room declaration only marks the answer; its argument is taken out here, before any validation, handler, cache, retry call or stored write intent sees it, and a trusted local caller's is
+  // read or enforced member). Writes, local callers and every path outside this call keep the empty set, so they hide or see exactly what they did. context_pack and delta give private notes to the brain
+  // owner alone (context/own-session.ts), so no grant widens them. GBRA-498: a room declaration only marks the answer; its argument is taken out here, before any validation, handler, cache, retry call or stored write intent sees it, and a trusted local caller's is
   // ignored. An engine without `access_control` answers only the trusted local caller (mcp/engine-access-refusal.ts).
   const accessRefusal = remoteAccessRefusal(engine, name, opts.scopedGrant ? true : opts.remote); if (accessRefusal) return opts.scopedGrant ? scopeRefusalForEngine(opts.scopedGrant, name) : errorResult(accessRefusal, opts, { op: name });
   if (opts.scopedGrant) return dispatchScopedToolCall(engine, name, params, opts, dispatchToolCall); const workRefusal = opts.remote === false ? null : workScopeRefusal(name, opts.auth); if (workRefusal) return errorResult(workRefusal, opts, { op: name });
@@ -1177,7 +1178,7 @@ export function audienceRefusal(op: string, opts: Pick<DispatchOpts, 'auth' | 't
 }
 
 /** The response-meta hook's keys, or its failure message; never rejects (a hook failure degrades to no keys). */
-// The hot-memory hook reads ctx.sourceId only, so a call that names its own sources gets no ambient-source payload.
+// The hot-memory hook reads the connection's own source only (readHomeSource), so a call that names its own sources gets no ambient-source payload.
 function namesOwnSources(params: Record<string, unknown>, sourceId: string | undefined): boolean {
   const ids = params.source_ids;
   if (Array.isArray(ids) ? ids.length > 0 : typeof ids === 'string' && ids.trim() !== '') return true;
@@ -1219,15 +1220,17 @@ async function fitAnswer(name: string, result: unknown, params: Record<string, u
   const { retrieval } = meta;
   const question = typeof params.query === 'string' ? params.query : undefined;
   const whole = { body: result, blocks: (r: unknown) => retrievalNoticeBlocks(result, r, name, question) };
-  if (!FITTED_TOOLS.has(name)) return whole;
+  // A since_by "saved" page ends in resume_after, which counts all its facts as read, so none may be cut (#13356).
+  if (!FITTED_TOOLS.has(name) || (name === 'recall' && params.since_by === 'saved')) return whole;
   const maxBytes = await answerBytes(ctx, params);
   if (name === 'recall') {
     if (maxBytes === null && !at) return whole;
     let reached: RowsCursor | null = null;
     const body = budgetMcpRecallResult(result, params, { remote: ctx.remote, thinClient: opts.thinClient, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page'),
-      maxBytes: maxBytes === null ? Number.MAX_SAFE_INTEGER : maxBytes - RECALL_BLOCKS_BYTES, wholeRows: namesSize(params), after: at ?? undefined, onLeft: r => { reached = r; } });
+      maxBytes: maxBytes === null ? Number.MAX_SAFE_INTEGER : maxBytes - RECALL_BLOCKS_BYTES, wholeRows: namesSize(params), enough: maxBytes === null || namesSize(params) ? undefined : RECALL_ENOUGH, after: at ?? undefined, onLeft: r => { reached = r; } });
     const line = recallLine(body, params, at, reached, result);
-    return { body, blocks: r => [...(line ? [line] : []), ...retrievalNoticeBlocks(body, r, name, question)] };
+    const more = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? moreMatchesLine(name, (body as { results?: unknown[] }).results ?? []) : null;
+    return { body, blocks: r => [...(line ? [line] : []), ...(more ? [more] : []), ...retrievalNoticeBlocks(body, r, name, question)] };
   }
   if (!Array.isArray(result) || result.length === 0) return whole;
   const beside = [...whole.blocks(retrieval), ...notices.map(n => JSON.stringify(n))].reduce((n, text) => n + Buffer.byteLength(text, 'utf8'), 0);
@@ -1241,9 +1244,12 @@ async function fitAnswer(name: string, result: unknown, params: Record<string, u
   if (target !== seen?.explain_target) meta.retrieval = { ...seen, explain_target: target };
   else if (fitted.retrieval !== retrieval) meta.retrieval = fitted.retrieval;
   const part = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? partOfPageLine(name, fitted.rows) : null;
-  return { body: fitted.rows, blocks: r => [...(fitted.line ? [fitted.line] : []), ...(part ? [part] : []), ...blocks(r)] };
+  const more = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? moreMatchesLine(name, fitted.rows) : null;
+  return { body: fitted.rows, blocks: r => [...(fitted.line ? [fitted.line] : []), ...(part ? [part] : []), ...(more ? [more] : []), ...blocks(r)] };
 }
 
+/** One part of a `recall` that names no size: the answer stands in the first pages, and every row is paid for. Short pages leave room for more of them. */
+const RECALL_ENOUGH = { results: 8, bytes: 9_700 };
 /** Room for recall's notices beside its body. */
 const RECALL_BLOCKS_BYTES = 1_000;
 /** Room for the lines that name the next part and the whole page behind a truncated row. */
@@ -1456,7 +1462,7 @@ async function dispatchResolvedCall(
     // #5575 CEO-18: a floored connection only reaches read ops that enforce its floor.
     enforceReadTrustFloor(ctx.auth, op);
     // GBRA-156: a read op does not change what the hook reads, so it runs beside the handler (a degraded engine's reconnect stays the handler's).
-    const metaHook = namesOwnSources(safeParams, ctx.sourceId) ? undefined : opts.metaHook;
+    const metaHook = namesOwnSources(safeParams, readHomeSource(ctx)) ? undefined : opts.metaHook;
     const earlyMeta = metaHook && op.mutating === false && !isEngineDegraded(engine) ? runMetaHook(metaHook, name, ctx) : undefined;
     const sharedStdio = ctx.transport === 'stdio' && !ctx.auth &&
       (op.requiredScopes?.length || ['list_skills', 'get_skill', 'get_skill_asset', 'list_brain_skillpack'].includes(name));

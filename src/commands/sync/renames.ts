@@ -13,11 +13,10 @@ import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { carryPageRecords } from '../../core/page-state/carry-records.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
+import { sameReaders } from '../../core/persistence/same-readers.ts';
 import { workingTreeIdentityHead } from '../../core/sync-rename-identity.ts';
 import {
-  resolveSlugsForRemovedPaths,
   refusedRemovedPathMessage,
-  resolveRemovedPathSlug,
   isPathSafe,
 } from '../../core/sync-git.ts';
 import {
@@ -31,6 +30,7 @@ import {
 import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
+import { resolveOwnPages } from './stale-page-origins.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
 import { clearLegacyHold, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
@@ -41,7 +41,7 @@ import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { recordFallbackRename } from '../../core/belief/identity.ts';
 import { markBeliefCommits } from '../../core/belief/append.ts';
 
-type RenamePlan = Pick<SyncPlan, 'opts' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons'>;
+type RenamePlan = Pick<SyncPlan, 'opts' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'company' | 'syncScopeRelPath'>;
 
 type RenameContext = {
   renameOpts: { sourceId: string } | undefined;
@@ -175,7 +175,8 @@ export async function runRenamesPhase(
           return await partial(run, plan, 'timeout');
         }
         const batch = fromPaths.slice(i, i + DELETE_BATCH_SIZE);
-        const resolution = await resolveSlugsForRemovedPaths(engine, batch, sid);
+        // #13778: nor does a page move that records no file and has another text than the renamed file.
+        const resolution = await resolveOwnPages(engine, plan, sid, batch, 'was renamed');
         for (const r of resolution.refused) serr(refusedRemovedPathMessage(r));
         for (const [p, s] of resolution.slugs) fromSlugByPath.set(p, s);
       }
@@ -205,6 +206,13 @@ export async function runRenamesPhase(
 
 /** #12406: a from-path outside the source's folder (preflight.ts spells it `../…`) names no page of the source. */
 const outsideSource = (from: string): boolean => from.startsWith('../');
+
+/** The page of a renamed file in the default source. */
+async function ownPage(engine: BrainEngine, plan: RenamePlan, from: string): Promise<string | undefined> {
+  const { slugs, refused } = await resolveOwnPages(engine, plan, DEFAULT_SOURCE_ID, [from], 'was renamed');
+  for (const r of refused) serr(refusedRemovedPathMessage(r));
+  return slugs.get(from);
+}
 
 /** One rename: cheap updateSlug, destination re-import, reconcile, sentinel and checkpoint bookkeeping. */
 async function applyRename(
@@ -240,7 +248,7 @@ async function applyRename(
   // default-scoped rename.
   const oldSlug = outsideSource(from) ? undefined : opts.sourceId
     ? fromSlugByPath.get(from)
-    : await resolveRemovedPathSlug(engine, from, DEFAULT_SOURCE_ID, serr);
+    : await ownPage(engine, plan, from);
   // The new path doesn't yet have a row, so resolve from path only.
   const newSlug = resolveSlugForPath(to);
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- `to` is a git-diff rename path; the joined path is read only after the same isPathSafe(filePath, gitContextRoot) realpath containment check the import below applies
@@ -413,7 +421,7 @@ async function holdUnexpectedReconcileFailure(engine: BrainEngine, holds: Legacy
  */
 async function reconcileRenameFallback(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'holds'>,
+  plan: Pick<SyncPlan, 'opts' | 'holds' | 'manifest' | 'modePath'>,
   ctx: Pick<RenameContext, 'slugLiveness' | 'renameOldSlugs' | 'renameSentinelAlreadyOpen'>,
   from: string,
   to: string,
@@ -554,14 +562,19 @@ async function reconcileRenameFallback(
             // #5431: the stale row is the renamed page's old identity; its
             // edges, timeline and versions move to the row that materialized
             // at the destination (deduplicated on the links key) before the
-            // row itself is soft-deleted.
-            const movedOn = await carryRenameIdentity(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, s, newSlug);
+            // row itself is soft-deleted. They stay on it, past the cleanup, when the two pages have different readers.
+            const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
+            const [stale, fresh] = [await engine.getPage(s, { sourceId }), await engine.getPage(newSlug, { sourceId })];
+            const apart = stale && fresh && !await sameReaders(engine, stale.id, fresh.id);
+            const movedOn = apart ? undefined : await carryRenameIdentity(engine, sourceId, s, newSlug);
             // #4587: soft-delete the stale claimant (72h recovery) —
             // candidates come from activeSlugsBySourcePath, so every s
             // is an ACTIVE row and the flip always applies. Same scope
             // fallback updateSlug/renameOpts use ('default' when the
             // caller threads no sourceId).
-            await softDeleteSyncPages(engine, [s], { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, movedOn });
+            await softDeleteSyncPages(engine, [s], { sourceId, movedOn, ...(apart ? { keep: true } : {}) });
+            const pair = apart ? plan.manifest.renamed.find(pair => plan.modePath(pair.from) === from && plan.modePath(pair.to) === to) : undefined;
+            if (pair) (plan.manifest.downgradedRenames ??= []).push({ from: pair.from, to: pair.to, similarity: pair.similarity ?? 100, reason: 'access_differs' });
             deletedSlugs.add(s); // never hand a deleted slug to auto-embed
             serr(`  [sync] rename reconciled: soft-deleted stale row ${s} (recoverable 72h; ${from} -> ${to} fell back to add).`);
           }
