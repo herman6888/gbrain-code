@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { loadBoundedYaml } from '../data-frontmatter.ts';
-import { comparableFrontmatter, parseMarkdown, parseMarkdownHead, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
+import { dataFrontmatter, dumpFrontmatterYaml, loadBoundedYaml } from '../data-frontmatter.ts';
+import { withDigitsOf } from '../exact-json.ts';
+import { comparableFrontmatter, frontmatterBodyOffset, parseMarkdown, parseMarkdownHead, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
 import { digest } from './digest.ts';
 import { fileContentHash } from './large-file.ts';
 import { secretOnlyInRawText } from './kept-import-file.ts';
@@ -17,6 +18,7 @@ const KEY_LINE = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?!-(?:\s|$))[^\s#"'][^\n]*
  * scan. Over a file this already wrote it gives the same bytes back, so a replay and the Git effect find what was published.
  */
 export function keepFrontmatter(slug: string, fileText: string, content: string, activePack?: ParseOpts['activePack']): string {
+  content = withFileDigits(fileText, content);
   const file = HEAD.exec(fileText), rendered = HEAD.exec(content);
   if (!file || !rendered || file[0] === rendered[0]) return content;
   const read = (text: string) => ({ page: parseMarkdown(text, slug, { activePack }), raw: parseMarkdownHead(text).frontmatter });
@@ -40,6 +42,25 @@ export function keepFrontmatter(slug: string, fileText: string, content: string,
   return reading(result) === reading(wanted.page) ? kept : content;
 }
 
+/**
+ * `content`, a page's rendering, with the long numbers of the file it replaces wherever it has them rounded: gbrain once stored them as JavaScript
+ * numbers, which keep about 16 digits, so the file can be the only place that still has all of them.
+ */
+export function withFileDigits(fileText: string, content: string): string {
+  if (!/\d{16}/.test(fileText.slice(0, frontmatterBodyOffset(fileText)))) return content;
+  let own: Record<string, unknown>, data: Record<string, unknown>;
+  try { [own, data] = [parseMarkdownHead(fileText).frontmatter, parseMarkdownHead(content).frontmatter]; } catch { return content; } // silent-read-ok: a head that can't be read has no digits to keep, and the write's own parse refuses it
+  const exact = withDigitsOf(own, data);
+  if (exact === data) return content;
+  const head = HEAD.exec(content), blocks = head && keyBlocks(head[2]!);
+  if (blocks) {
+    for (const block of blocks) if (block.key !== null && exact[block.key] !== data[block.key]) block.lines = dumpFrontmatterYaml({ [block.key]: exact[block.key] });
+    const text = head[1]! + blocks.map(block => block.lines + block.after).join('') + head[3]! + content.slice(head[0].length);
+    if (digest(parseMarkdownHead(text).frontmatter) === digest(exact)) return text;
+  }
+  return dataFrontmatter.stringify('', exact) + content.slice(frontmatterBodyOffset(content));
+}
+
 /** The hash of what a write of `content` publishes over the file at `path`. */
 export const keptFileHash = (slug: string, path: string, content: string): string => fileContentHash(keepFrontmatter(slug, readFileSync(path, 'utf8'), content));
 
@@ -57,3 +78,6 @@ function keyBlocks(block: string): KeyBlock[] | null {
   }
   return blocks;
 }
+
+/** Whether the file at `path` shows a secret that `content`, the page as gbrain renders it, does not. */
+export const fileShowsMoreSecrets = (path: string, content: string): boolean => secretOnlyInRawText(readFileSync(path, 'utf8'), content);

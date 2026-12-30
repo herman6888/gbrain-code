@@ -120,7 +120,7 @@ import { traceSqlOptions } from './sql-trace.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { hasPostgresCancellationCapability, postgresCancellationUnavailable, reserveWithCancellation } from './postgres-engine/cancellation.ts';
 import { runBoundedStatement, runDeadlineRead } from './postgres-engine/bounded-statement.ts';
-import { combineRequestSignal, needsJitOff, runJitOffStatement } from './postgres-engine/jit-off-statement.ts';
+import { combineRequestSignal, needsJitOff, runJitOffStatement } from './postgres-engine/jit-off-statement.ts'; import { carriesPageRule } from './postgres-engine/page-rule-jit.ts';
 import { retrySchemaReplay, schemaDiagnosticConnection, withSchemaLockTimeout } from './postgres-engine/schema-lock-timeout.ts';
 export { hasPostgresCancellationCapability } from './postgres-engine/cancellation.ts';
 import type {
@@ -601,7 +601,7 @@ export class PostgresEngine implements BrainEngine {
     // Precedence matches sourceScopeOpts: federated array > scalar > '*'.
     const scopesValue = sourceIds && sourceIds.length > 0 ? sourceIds.join(',') : (sourceId || '*');
     const runScoped = (tx: ReturnType<typeof postgres>) => {
-      const base = deadlineAt !== undefined ? deadlineReadSettings(opts, deadlineAt) : { ...(opts?.jitOff ? SEARCH_JIT_OFF : {}), ...(typeof opts?.settings === 'function' ? opts.settings() : opts?.settings) };
+      const base = deadlineAt !== undefined ? deadlineReadSettings({ ...opts, jitOff: opts?.jitOff || this.rlsScopeBindingEnabled }, deadlineAt) : { ...(opts?.jitOff || this.rlsScopeBindingEnabled ? SEARCH_JIT_OFF : {}), ...(typeof opts?.settings === 'function' ? opts.settings() : opts?.settings) };
       const settings = this.rlsScopeBindingEnabled ? { 'app.scopes': scopesValue, ...base } : base;
       return withSearchSettings(tx, this._pageTransaction, settings, () => callback(tx), VECTOR_SETTING_DEFAULTS);
     };
@@ -799,7 +799,7 @@ export class PostgresEngine implements BrainEngine {
         connect_timeout: db.resolveUrlConnectTimeout(url),
         // Explicit (matches the postgres.js implicit default; GBRAIN_POOL_MAX_LIFETIME_S overrides).
         max_lifetime: db.resolveMaxLifetimeSeconds(),
-        types: { bigint: postgres.BigInt },
+        types: { bigint: postgres.BigInt, json: EXACT_JSON },
         // Silence postgres NOTICE-level messages by default. See db.ts for
         // rationale (stdout-parsing callers like jobs-submit --json break when
         // idempotent CREATE migrations flood stdout). Opt back in with
@@ -1175,10 +1175,10 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async readPageSnapshot(slug: string, opts?: PageSnapshotOptions): Promise<PageSnapshot | null> {
-    // #6276: the remote alias-resolving read's visibility subplans cross the JIT thresholds on larger brains; run it with JIT off.
+    // #6276, #14919: the read policy's subplans cross the JIT thresholds on larger brains (2.5 s of compiling for one row); run it with JIT off.
     return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx =>
       readCanonicalPageSnapshot(async (query, params) => Array.from(await tx.unsafe(query, params as never, { prepare: true })) as never, slug, opts),
-    opts?.resolveAlias ? policyRead(opts) : undefined);
+    policyRead(opts));
   }
 
   async readPageSnapshotsBatch(refs: ReadonlyArray<{ slug: string; sourceId: string }>, opts?: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean }) {
@@ -1438,7 +1438,6 @@ export class PostgresEngine implements BrainEngine {
   hasUnsealedPages(scope: UnsealedPageScope) { return chunkReadsImpl.hasUnsealedPages(this.chunkRead, scope); }
   async listCoveredSources(subjectKey: string) { return this.engineRead(exec => beliefImpl.listCoveredSources(exec, subjectKey)); }
   isFolderRestricted(sourceId: string, slug: string, opts?: { timeoutMs?: number }) { return opts?.timeoutMs !== undefined ? accessControlImpl.isFolderRestrictedTimed(this, sourceId, slug, opts.timeoutMs) : this.preparationRead(exec => accessControlImpl.isFolderRestricted(unscopedExecutor(exec, 'access: folder rule read ran unscoped through executeRaw'), sourceId, slug)); }
-  readIgnoredPrivacyLabelPages(sourceId: string, scope: { slugs: readonly string[] } | { since: string }, opts?: { limit?: number; timeoutMs?: number; honorAliases?: boolean }) { return entityReadsImpl.readIgnoredPrivacyLabelPages(this, sourceId, scope, opts); }
   readLivePageFrontmatter(sourceId: string, slug: string, opts?: { timeoutMs?: number }) { return entityReadsImpl.readLivePageFrontmatter(this, sourceId, slug, opts); }
   listLocalPathSources() { return this.ownRawRead(exec => sourcesImpl.listLocalPathSources(exec)); }
   listSourceRoutingRows() { return retryReadOnlyOnDeadlock(this, () => this.ownRawRead(exec => sourcesImpl.listSourceRoutingRows(exec))); }
@@ -1607,12 +1606,12 @@ export class PostgresEngine implements BrainEngine {
     let afterDateClause = '';
     if (opts?.afterDate) {
       params.push(opts.afterDate);
-      afterDateClause = `AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+      afterDateClause = `AND COALESCE(p.effective_date, p.updated_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
     let beforeDateClause = '';
     if (opts?.beforeDate) {
       params.push(opts.beforeDate);
-      beforeDateClause = `AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
+      beforeDateClause = `AND COALESCE(p.effective_date, p.updated_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
     }
     // v0.34.1 (#861 — P0 leak seal): source-isolation filter. When the
     // caller's auth scope is set, narrow the inner CTE candidate set so
@@ -1658,7 +1657,11 @@ export class PostgresEngine implements BrainEngine {
     // parameter $N" (node-pg sends every pushed param). Skip the push for CJK.
     const rankIdx = cjkQuery ? 0 : opts?.rankQuery ? params.push(opts.rankQuery) - 1 : (opts?.orFallback || opts?.recallProbes) ? params.push(params[0]) - 1 : 0;
 
-    const chunk = buildKeywordChunkMatch(ftsLang, opts?.excludePrivate, queryExpression);
+    // Fork patch (CJK): the CJK branch keeps the old no-dates fence with the
+    // bigram tsquery; the English branch adopts upstream's date-fence match.
+    const chunk = cjkQuery
+      ? buildKeywordChunkMatch(ftsLang, opts?.excludePrivate, '', queryExpression)
+      : buildKeywordChunkMatch(ftsLang, opts?.excludePrivate, `${afterDateClause} ${beforeDateClause}`);
     const chunkFilters = `${detailLow ? `AND cc.chunk_source = 'compiled_truth'` : ''} ${languageClause} ${symbolKindClause}`;
     const score = `ts_rank(cc.search_vector, ${cjkQuery ? queryExpression : `websearch_to_tsquery('${ftsLang}', $${rankIdx + 1})`}) * ${cjkQuery ? '1' : keywordPhraseFactorSql(ftsLang, `$${rankIdx + 1}`, opts?.keywordPhrase === true)} * ${sourceFactorCase}`;
     const pageJoin = `SELECT p.id as page_id, cc.id as chunk_id, ${score} AS score
@@ -1880,12 +1883,12 @@ export class PostgresEngine implements BrainEngine {
     let afterDateClause = '';
     if (opts?.afterDate) {
       params.push(opts.afterDate);
-      afterDateClause = `AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+      afterDateClause = `AND COALESCE(p.effective_date, p.updated_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
     let beforeDateClause = '';
     if (opts?.beforeDate) {
       params.push(opts.beforeDate);
-      beforeDateClause = `AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
+      beforeDateClause = `AND COALESCE(p.effective_date, p.updated_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
     }
     // v0.34.1 (#861 — P0 leak seal): source-isolation for two-pass anchors.
     let sourceClause = '';
@@ -3723,7 +3726,7 @@ export class PostgresEngine implements BrainEngine {
     // try/finally (not .finally on the promise): runUnsafe throws
     // SYNCHRONOUSLY on a pre-aborted signal, which would skip a chained
     // .finally and leak the counter.
-    throwIfRequestAborted();
+    throwIfRequestAborted(); if (!this._pageTransaction && opts?.jitOff === undefined && carriesPageRule(sql)) opts = { ...opts, jitOff: true };
     const signal = opts?.jitOff && opts.timeoutMs === undefined && !this._pageTransaction ? combineRequestSignal(opts.signal) : opts?.signal;
     if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
     this.checkoutGauge.acquire('raw');
@@ -4016,6 +4019,7 @@ export interface PostgresEngine extends Pick<PostgresChatUsageFacadeMembers, key
 Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PostgresChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));
 
 import { Part7FactsSqlMembers } from './engine-sql/part7-facts-facade.ts';
+import { EXACT_JSON } from './exact-json.ts';
 import type { Part7FactsMembers } from './engine-members/part7-facts.ts';
 import { Track2RepairSqlFacade } from './engine-sql/track2-repair-facade.ts';
 import type { RepairTrack2Members } from './engine-members/track2-repair.ts';

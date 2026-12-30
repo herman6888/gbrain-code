@@ -207,6 +207,8 @@ export async function expireFact(exec: SqlExecutor, id: number, opts?: { superse
 
 /** Rows per multi-row fact INSERT: facts carries per-row triggers, and each statement runs under the publication's 5 s statement_timeout. */
 const FACT_INSERT_CHUNK = 500;
+/** Rows with a vector per statement: each is an insert into the vector index, and a publication gives one statement 5 s (#11880). */
+const FACT_VECTOR_INSERT_CHUNK = 100;
 
 const factRowKey = (slug: string, rowNum: number | null) => `${slug}\u0000${rowNum}`;
 
@@ -226,8 +228,9 @@ async function insertFactRows(tx: SqlExecutor, castSuffix: EmbeddingCast,
   rows: ReadonlyArray<NewFact & { row_num: number; source_markdown_slug: string }>, sourceId: string): Promise<Array<number | null>> {
   const rowIds: Array<number | null> = [];
   (await tx.run(sqlFragment`SELECT set_config(${FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING}, 'on', true)`)).rows;
-  for (let at = 0; at < rows.length; at += FACT_INSERT_CHUNK) {
-    const chunk = rows.slice(at, at + FACT_INSERT_CHUNK).map((input, ord) => {
+  const size = rows.some(row => row.embedding) ? FACT_VECTOR_INSERT_CHUNK : FACT_INSERT_CHUNK;
+  for (let at = 0; at < rows.length; at += size) {
+    const chunk = rows.slice(at, at + size).map((input, ord) => {
       const embedding = input.embedding ?? null;
       return {
         entity_slug: wellFormed(input.entity_slug ?? null), fact: wellFormed(input.fact), kind: input.kind ?? 'fact',
@@ -759,10 +762,16 @@ export async function consolidateFact(exec: SqlExecutor, id: number, takeId: num
     (await exec.run(sqlFragment`UPDATE facts SET consolidated_at = now(), consolidated_into = ${takeId} WHERE id = ${id}`)).rows;
   }
 
+/** `TrajectoryOpts.until` as an instant. The bound is inclusive, so a bare day (YYYY-MM-DD) runs to the end of that UTC day. */
+export function trajectoryUntil(until: string | Date): Date {
+  const at = new Date(until);
+  return typeof until === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(until.trim()) ? new Date(at.getTime() + 86_400_000 - 1) : at;
+}
+
 export async function findTrajectory(exec: LegacyUnscopedRead, opts: import('../engine.ts').TrajectoryOpts): Promise<import('../engine.ts').TrajectoryPoint[]> {
     const limit = clampSearchLimit(opts.limit, 100, 500);
     const sinceDate = opts.since ? new Date(opts.since) : null;
-    const untilDate = opts.until ? new Date(opts.until) : null;
+    const untilDate = opts.until ? trajectoryUntil(opts.until) : null;
     const metric = opts.metric ?? null;
     const kind = opts.kind ?? 'all';
     const useArray = Array.isArray(opts.sourceIds) && opts.sourceIds.length > 0;

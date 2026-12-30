@@ -65,12 +65,12 @@ fn blank<T: Default + PartialEq>(v: &T) -> bool {
 //
 // Owned by a page: the owner number is the page's number, and purging the page removes all of them.
 rows! {
-    1 Page { source: String, slug: String, kind: String, title: String, frontmatter: Value, content_hash: String, revision: String,
+    1 Page { source: String, slug: String, kind: String, title: String, #[serde(deserialize_with = "exact")] frontmatter: Value, content_hash: String, revision: String,
              trust: String, other_names: Vec<OtherName>, deleted_at: Option<String>, updated_lsn: u64, text_lsn: u64, versions: u64,
              taken_from: Vec<Origin>, words_purged: bool, waits: u64, opened: u64, path: String, created_at: String, updated_at: String, kept: Value }
     2 Body { truth: String, timeline: String, open: Option<(String, String)> }
     3 Chunk { text: String, source: String, kept: Value }
-    4 Version { revision: String, title: String, kind: String, frontmatter: Value, content_hash: String, at: String, reason: String,
+    4 Version { revision: String, title: String, kind: String, #[serde(deserialize_with = "exact")] frontmatter: Value, content_hash: String, at: String, reason: String,
                 truth: String, timeline: String, open: Option<(String, String)>, kept: Value }
     5 Link { to: u64, kind: String, context: String, source: String, form: String, created_at: String, past: bool, start: String, end: String,
              stated_on: String, origin: u64, to_slug: String, stays: bool, kept: Value }
@@ -153,6 +153,26 @@ pub struct Origin {
     pub slug: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stays: bool,
+}
+
+/// A whole number that a reader with 53 bits would round is the text of its digits, as a page's file says it too.
+pub fn long_as_text(v: &mut Value) {
+    const EXACT: u64 = (1 << 53) - 1;
+    match v {
+        Value::Number(n) if n.is_u64() || n.is_i64() => {
+            if n.as_i64().is_none_or(|n| n.unsigned_abs() > EXACT) {
+                *v = n.to_string().into();
+            }
+        }
+        Value::Array(all) => all.iter_mut().for_each(long_as_text),
+        Value::Object(all) => all.values_mut().for_each(long_as_text),
+        _ => {}
+    }
+}
+fn exact<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Value, D::Error> {
+    let mut v = Value::deserialize(d)?;
+    long_as_text(&mut v);
+    Ok(v)
 }
 
 /// JSON has no infinity, so one would be saved as something that can't be read back.
@@ -276,9 +296,15 @@ pub struct Saving {
     /// Files whose pages are private with this save, or were when it deleted them. It stays out of Git then.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub private: Vec<String>,
+    /// Files whose pages stay out of Git although everybody who is in may read them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<String>,
     /// Git has it already, and somebody put back what was there before. It only waits for somebody to settle it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undone: bool,
+    /// Its files were deleted and are back as they were.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restores: bool,
     /// For whoever asks with this save's number again.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub answer: Value,
@@ -298,6 +324,26 @@ pub struct Saving {
     /// more.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frees: Vec<(String, String)>,
+    /// Facts of a copied brain that no file has. Without them, nothing here says that they end with this save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loose: Option<Loose>,
+}
+/// Facts that only the store of a copy has, and what this save does to them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Loose {
+    pub facts: Vec<u64>,
+    /// The row that takes their place. Without one they are forgotten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<NewRow>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NewRow {
+    /// The file it's in, and its number there.
+    pub path: String,
+    pub row: u64,
+    /// An earlier row that says the same, or 0. The two are one fact.
+    #[serde(default)]
+    pub same: u64,
 }
 
 impl Change {

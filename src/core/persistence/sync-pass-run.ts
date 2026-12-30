@@ -44,7 +44,7 @@ import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { openPassRequests, settleCarried } from './sync-pass-carried.ts';
 import { loopYield } from './sync-yield.ts';
 import { pathBlobHistories, recallWorkingStatCache, rememberWorkingStatCache, SyncTreeReadIncomplete } from './sync-git-stream.ts';
-import { DRIFT_HISTORY_DEPTH, DRIFT_HISTORY_VERSIONS, syncPassKind } from './sync-classify.ts';
+import { DRIFT_HISTORY_DEPTH, DRIFT_HISTORY_VERSIONS, leavingBlobs, syncPassKind } from './sync-classify.ts';
 import { passBanked, syncDeletesWithheld } from './sync-pass-status.ts';
 import { PASS_BATCH_KEY_PREFIX, readConvergedWatermark, SyncAdmissionPaused, type PassEntry } from './sync-pass-batch.ts';
 import { assertDrainLease, currentDrainLease } from './sync-lease.ts';
@@ -345,7 +345,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const twinsAt = new Map<string | null | undefined, number>();
   for (const entry of imports) if (!entry.state.page || !entry.state.page.live) twinsAt.set(entry.state.level, (twinsAt.get(entry.state.level) ?? 0) + 1);
   const leavingAt = new Map<string, ShadowPath[]>();
-  for (const gone of leaving.values()) for (const oid of new Set(gone.state.record?.blobOids ?? [])) { const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]); }
+  for (const gone of leaving.values()) for (const oid of new Set(leavingBlobs(gone.state))) { const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]); }
   // A first sync's batch is every new file: each loop below yields between stretches, as a level's own loops do.
   const step = loopYield();
   const slugOf = new Map<string, string>();
@@ -621,6 +621,9 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   if (deferredReserved.length) {
     await resolveDeferredReservedTwins(level, deferredReserved, { discovery, named, deletes, deleteEntries, renamed, entries, unmatchedPromoted, identity, commitTombstoneRename });
   }
+  // #13358: a page whose last write moved passed the delete caps as a move, so when nothing here took it, it is not deleted. The next
+  // round reads it without that move: held, or a deletion the caps count.
+  for (const gone of deletes) if (gone.state.movedTo) deleteEntries.delete(gone.path);
   // #13241: a file renamed onto the name of a live page takes along what hangs on its old page. Decided last: a page the old one becomes itself goes first.
   // The old page leaves after the file is imported, and takes nothing along when it was not (sync-prepare.ts). An old page whose text is now in the
   // file of a live page keeps its records past the cleanup when it cannot join that page, and the sync says so. A page that had this file before (matched) is a plain copy.
@@ -788,9 +791,10 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   // GST-2201: `sync_deleted_restore` marks the classifier that imports a file restored over its sync-made tombstone, so the first
   // pass after the upgrade reads the whole level once and brings back pages an older pass left deleted beside their file.
   // LC-1: `restored_file_hold` does the same for the classifier that holds a restored file: a stamp from before it carries no
-  // `removal_pending`, so its idle check would never see a file restored after its delete settled.
+  // `removal_pending`, so its idle check would never see a file restored after its delete settled. #13300: `undone_write_hold` does
+  // it for the classifier that holds an undone write, whose stamps also record the uncommitted writes.
   const selectionFp = digest({ ...selection, ...(metafilePages === 'off' ? {} : { metafile_pages: metafilePages }), ...(heldDeletions ? { apply_held_deletions: true } : {}), ...(strict ? { canonical: 'git' } : {}),
-    ...(admission === 'imports_only' ? { admission } : {}), sync_deleted_restore: 1, restored_file_hold: 1 }), parserFp = parserFingerprint();
+    ...(admission === 'imports_only' ? { admission } : {}), sync_deleted_restore: 1, restored_file_hold: 1, undone_write_hold: 1 }), parserFp = parserFingerprint();
   const obligations: ManagedSyncPassValue['obligations'] = prior ? structuredClone(prior.value.obligations)
     : { baseline_commit: context.source.last_commit, mismatch: {}, not_converged_streak: 0, faults: {} };
   obligations.mismatch ??= {}; obligations.faults ??= {}; obligations.not_converged_streak ??= 0;
@@ -822,7 +826,7 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   // Working mode (design §2.2): the stat cache this process kept from the round its last stamp used; a cold process has none.
   const cacheKey = passFingerprint(sourceId, incarnation);
   const kindStarted = performance.now();
-  // LC-1: committed mode re-stats the paths the stamp settled on a delete's uncommitted removal (sync-removal-pending.ts).
+  // LC-1, #13300: committed mode re-stats the paths the stamp settled on a delete's or a write's uncommitted file (sync-removal-pending.ts).
   const working = mode === 'working' && converged ? await workingIdleChange(context, recallWorkingStatCache(cacheKey))
     : { changed: mode === 'working' || removalPendingChanged(converged?.removal_pending, path => workingFileStat(context.gitRoot, path)), cache: null };
   // A configured stamp writes last_commit = converged.target: a source whose last_commit moved since (a topology re-clone

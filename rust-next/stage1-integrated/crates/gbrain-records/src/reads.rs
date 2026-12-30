@@ -121,14 +121,19 @@ impl Look<'_> {
             *row.kept() = serde_json::Value::Null;
         }
         if let Some(from) = row.taken_from().filter(|_| !self.rights.is_local()) {
-            let mut may = Vec::new();
+            let (mut may, mut hides) = (Vec::new(), false);
             for o in std::mem::take(from) {
                 let page = self.now.page_meant(&o.source, &o.slug, false)?;
                 if page.map_or(Ok(false), |p| self.page(p))? {
                     may.push(o);
+                } else {
+                    hides = true;
                 }
             }
             *from = may;
+            if hides {
+                *row.kept() = serde_json::Value::Null;
+            }
         }
         Ok(row)
     }
@@ -370,6 +375,13 @@ impl Snapshot<'_> {
         })
     }
     pub fn read_chunks(&self, caller: &Caller, id: u64) -> Result<Vec<Chunk>> {
+        self.chunks(caller, id, || Ok(self.reader.children::<Chunk>(id)?.into_iter().map(|(_, c)| c).collect()))
+    }
+    /// One of them, by its place from 0. A long chat has thousands.
+    pub fn read_chunk(&self, caller: &Caller, id: u64, place: u64) -> Result<Option<Chunk>> {
+        Ok(self.chunks(caller, id, || Ok(self.reader.get::<Chunk>(id, place)?.into_iter().collect()))?.pop())
+    }
+    fn chunks(&self, caller: &Caller, id: u64, read: impl Fn() -> Result<Vec<Chunk>>) -> Result<Vec<Chunk>> {
         self.looking(caller, |look| {
             if !look.page(id)? {
                 return Ok(Vec::new());
@@ -379,8 +391,7 @@ impl Snapshot<'_> {
             if !look.access.may_read(&look.rights, &was.source, was.private) {
                 return Ok(Vec::new());
             }
-            let all = self.reader.children::<Chunk>(id)?.into_iter();
-            all.map(|(_, c)| look.give(c)).collect()
+            read()?.into_iter().map(|c| look.give(c)).collect()
         })
     }
     /// The texts a page had before. One that was private then is for whoever owns the page, also if that is open today.

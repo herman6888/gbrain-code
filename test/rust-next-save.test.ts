@@ -10,10 +10,10 @@
  */
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hold } from '../src/cli/rust-next/client.ts';
+import { ask, hold, keeper } from '../src/cli/rust-next/client.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'rs-'));
 const brain = join(root, 'b');
@@ -126,6 +126,31 @@ test('an engine that needs long to start is left alone, and the caller is told t
   } finally { process.kill(started()[0]!, 'SIGKILL'); }
 }, 60_000);
 
+test('whoever keeps the engine open keeps the next one too once a request has started it, and starts none himself', async () => {
+  const dir = mkdtempSync(join(root, 'kept-')), bin = join(dir, 'engine'), open = new Set<object>();
+  writeFileSync(bin, `#!/bin/sh\necho $$ >> ${join(dir, 'started')}\nexec sleep 50\n`, { mode: 0o755 });
+  const engine = () => Bun.listen({ unix: join(dir, 'engine.sock'), socket: { open(s) { open.add(s); }, close(s) { open.delete(s); }, data(s) { s.write('{"version":1}\n'); } } });
+  const settled = async (count: number) => { for (const until = Date.now() + 5000; open.size !== count && Date.now() < until;) await Bun.sleep(10); await Bun.sleep(50); expect(open.size).toBe(count); };
+  let it = engine();
+  try {
+    const letGo = await hold({ dir, bin });
+    const kept = keeper({ dir, bin });
+    await kept.again(); await kept.again();
+    await settled(2);
+    it.stop(true); rmSync(join(dir, 'engine.sock'), { force: true });
+    await kept.again();
+    await settled(0);
+    expect(existsSync(join(dir, 'started'))).toBe(false);
+    it = engine();
+    await ask({ dir, bin }, { op: 'version' });
+    await settled(1);
+    await kept.again();
+    await settled(2);
+    letGo(); kept.letGo();
+    await settled(0);
+  } finally { it.stop(true); }
+}, 60_000);
+
 test('a server is there before its engine is, and a tool that was called early gets its answer', async () => {
   const dir = mkdtempSync(join(root, 'late-')), bin = join(dir, 'engine'), here = listener;
   writeFileSync(bin, `#!/bin/sh\necho $$ > ${join(dir, 'started')}\nexec sleep 50\n`, { mode: 0o755 });
@@ -190,8 +215,8 @@ test('over stdio the caller, the source and the right to save come from how it w
   expect(requests.map(r => r.key.source)).toEqual(['pinned', 'mine']);
   const [all, reads] = await Promise.all([[], ['--access', 'read-only']].map(args => stdio(args, [rpc(2, 'tools/list', {})])));
   const names = (r: any[]) => r[0].result.tools.map((t: any) => t.name);
-  expect(names(reads!)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience', 'whoami', 'get_page', 'get_write_request', 'list_write_conflicts']);
-  expect(names(all!)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience', 'whoami', 'get_page', 'put_page', 'capture', 'add_timeline_entry', 'edit_page', 'delete_page', 'restore_page', 'remember', 'correct', 'memory_conversation_mode', 'forget', 'get_write_request', 'list_write_conflicts', 'cancel_write_request']);
+  expect(names(reads!)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience', 'context_pack', 'delta', 'synthesize', 'whoami', 'get_page', 'get_write_request', 'list_write_conflicts']);
+  expect(names(all!)).toEqual(['query', 'search', 'recall', 'list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience', 'context_pack', 'delta', 'synthesize', 'whoami', 'get_page', 'put_page', 'capture', 'add_timeline_entry', 'edit_page', 'delete_page', 'restore_page', 'remember', 'correct', 'memory_conversation_mode', 'forget', 'get_write_request', 'list_write_conflicts', 'cancel_write_request']);
 }, 60_000);
 
 test('over HTTP they come from the entry of the token, as it is in config.json then', async () => {
@@ -209,7 +234,7 @@ test('over HTTP they come from the entry of the token, as it is in config.json t
     config(entry({ read_only: true }));
     await post(put);
     expect(requests.map(r => [r.caller, r.key])).toEqual([undefined, true].map(read_only => [{ member: 'alice' }, { name: 'Alice\'s phone', source: 'mine', ...(read_only ? { read_only } : {}) }]));
-    expect((await post(rpc(3, 'tools/list', {}))).tools).toHaveLength(14);
+    expect((await post(rpc(3, 'tools/list', {}))).tools).toHaveLength(17);
     reply = { answer: { member: 'alice', is_owner: false, shared: true, write_source: 'mine', read_sources: ['mine', 'team'] } };
     expect(JSON.parse((await post(rpc(4, 'tools/call', { name: 'whoami', arguments: {} }))).content[0].text)).toMatchObject({ transport: 'legacy', token_name: 'Alice\'s phone', scopes: ['read'], write_source: null, read_sources: ['mine', 'team'], access: { member: 'alice', bound_by: 'credential' } });
     config(entry({ readOnly: true }));

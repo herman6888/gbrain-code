@@ -322,7 +322,10 @@ pub fn with_fact(file: &str, new: &Fact) -> Result<(String, u64)> {
     ))
 }
 
-/// Strikes a row out. It stays as history, with the reason in its last cell and its end if it had none.
+/// What the last cell of a row begins with if nobody should be shown it again.
+pub(crate) const FORGOTTEN: &str = "forgotten:";
+
+/// Strikes a row out. It stays as history, with its end and the reason in its last cell. One that is struck out already only learns that it's forgotten.
 pub fn struck(file: &str, row_number: u64, until: &str, why: &str) -> Result<String> {
     let table = table(file)?;
     let found = table
@@ -336,7 +339,8 @@ pub fn struck(file: &str, row_number: u64, until: &str, why: &str) -> Result<Str
         );
     };
     let (claim, active) = found.claim();
-    if !active {
+    let knows = !why.starts_with(FORGOTTEN) || found.get("context").starts_with(FORGOTTEN);
+    if !active && knows {
         return Ok(file.into());
     }
     let context = match found.get("context") {
@@ -347,8 +351,8 @@ pub fn struck(file: &str, row_number: u64, until: &str, why: &str) -> Result<Str
         ("claim", format!("~~{}~~", written(claim))),
         ("context", written(&context)),
     ];
-    if found.get("valid_until").is_empty() {
-        changes.push(("valid_until", until.to_owned()));
+    if !until.is_empty() && found.get("valid_until") != until {
+        changes.push(("valid_until", written(until)));
     }
     let mut line = file[found.line.clone()].to_owned();
     let mut missing = std::collections::BTreeMap::new();

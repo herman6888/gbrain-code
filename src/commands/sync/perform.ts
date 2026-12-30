@@ -33,8 +33,8 @@ import { performSyncInner } from './incremental.ts';
 import { syncIdentityDecisions } from '../../core/entities/identity-decisions.ts';
 import { syncWithdrawalFiles } from '../../core/facts/withdrawal-files.ts';
 import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts';
+import { backWithoutRecordsNotice } from '../../core/persistence/moved-on.ts';
 import { deletedLinesNotice } from '../../core/trust/deleted-lines.ts';
-import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-labels.ts';
 import { withEmbedRunBreaker } from '../../core/embed-run-breaker.ts';
 import { SyncInterrupted } from '../../core/persistence/sync-stop-class.ts';
 import { isConfirmedCallerAbort } from '../../core/persistence/sync-lanes.ts';
@@ -126,12 +126,10 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
     if (since && result.status !== 'up_to_date' && result.status !== 'dry_run') {
       const kept = await runTail(() => deletedLinesNotice(engine, sourceId, since));
       if (kept) result = { ...result, reason_notices: [...(result.reason_notices ?? []), kept] };
-      if (stopped()) return result;
+      const back = await runTail(() => backWithoutRecordsNotice(engine, sourceId));
+      if (back) result = { ...result, reason_notices: [...(result.reason_notices ?? []), back] };
     }
-    if (!since || result.privacy_label_notice || result.status === 'up_to_date' || result.status === 'dry_run') return result;
-    const notice = await runTail(() => ignoredPrivacyLabelRunNotice(engine, sourceId, result.pagesAffected?.length ? { slugs: result.pagesAffected } : { since }, 'sync'));
-    if (stopped()) return result;
-    return notice ? { ...result, privacy_label_notice: notice } : result;
+    return result;
   } catch (error) {
     // The sync itself is committed: Ctrl-C during this tail ends the run like the checks above, not as a failure. Any other error still surfaces.
     if (opts.signal?.reason instanceof SyncInterrupted && (error === opts.signal.reason || isConfirmedCallerAbort(error, opts.signal))) return result;

@@ -432,7 +432,7 @@ async function cmdGrades(engine: BrainEngine, args: string[]): Promise<void> {
          JOIN takes t ON t.id = g.take_id
          JOIN pages p ON p.id = t.page_id
         WHERE p.deleted_at IS NULL
-        ORDER BY g.take_id, g.graded_at DESC
+        ORDER BY g.take_id, g.graded_at DESC, g.prompt_version COLLATE "C", g.judge_model_id COLLATE "C", g.evidence_signature COLLATE "C"
      ) latest
      WHERE ($1::text IS NULL OR verdict = $1)
        AND ($2::real IS NULL OR confidence >= $2)
@@ -1018,9 +1018,11 @@ async function cmdHorizon(engine: BrainEngine, args: string[]): Promise<void> {
       return;
     }
     for (const p of scan.proposed) console.log(`  take ${p.take_id}: ${p.horizon_date} (${p.basis}, "${p.phrase}")${p.replaces ? ` replaces ${p.replaces}` : ''}  ${p.claim}`);
+    for (const r of scan.retracted) console.log(`  take ${r.take_id}: remove ${r.horizon_date}, the claim states no such deadline  ${r.claim}`);
+    const removal = !scan.retracted.length ? '' : apply ? ` Removed ${scan.cleared} the claim does not state.` : ` ${scan.retracted.length} stored one(s) to remove.`;
     const tail = `${scan.kept_owner} owner horizon(s) kept, ${scan.unparsed} take(s) state no single deadline.`;
-    if (apply) console.log(`Wrote ${scan.written} stated horizon(s). ${tail}`);
-    else console.log(`${scan.proposed.length} stated horizon(s) to write. ${tail}${scan.proposed.length ? ' Write them with: gbrain takes horizon scan --apply' : ''}`);
+    if (apply) console.log(`Wrote ${scan.written} stated horizon(s).${removal} ${tail}`);
+    else console.log(`${scan.proposed.length} stated horizon(s) to write.${removal} ${tail}${scan.proposed.length || scan.retracted.length ? ' Write them with: gbrain takes horizon scan --apply' : ''}`);
     return;
   }
 

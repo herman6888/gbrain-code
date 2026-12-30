@@ -126,6 +126,7 @@ import { join as joinPath, resolve as resolvePath, sep as pathSep } from 'node:p
 // PGLite's WASM/fsBundle/extension assets embedded via `with { type: 'file' }`
 // so a `bun build --compile` binary can serve a PGLite brain (Bun vfs #1340).
 // The embedded `extensions` REPLACE the stock `{ vector, pg_trgm }` imports.
+import { EXACT_JSON_PARSERS } from './exact-json.ts';
 import { getEmbeddedPgliteOptions, withSharedBuffers } from './pglite-embedded-assets.ts';
 import {
   drainBackgroundWorkBeforeDisconnect,
@@ -191,7 +192,10 @@ import { assertPgliteGraduationOpenable } from './persistence/graduation-custody
 import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
-import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, recordFailedAutoRepair, repairFailedMarkerForOpen, type WalRepairReceipt } from './pglite-repair.ts';
+import { diskUnwritableError, probeDataDirWrite } from './pglite-disk.ts';
+import { assertOpenedBrainNotGone } from './opened-datastores.ts';
+import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, cutShortRepairBackup, recordFailedAutoRepair, repairFailedMarkerForOpen, type WalRepairReceipt } from './pglite-repair.ts';
+import { finishWalRepair } from './pglite-repair-rebuild.ts';
 import { getFtsLanguage } from './fts-language.ts'; import { adoptBrainFtsLanguage } from './fts-language-stamp.ts'; import { markFtsReindexBeforeReplay } from './fts-replay-marker.ts';
 import { splitEmbeddingSignature, currentSpaceChunkPredicate, lockEmbeddingSources } from './embedding-invalidation.ts';
 import type {
@@ -699,8 +703,8 @@ function repairContextLine(ctx: PgliteInitRepairContext): string {
       return '  Auto-repair ran, PGLite still failed to start, AND the automatic restore\n' +
         '  itself failed — the data dir is currently in a RESET state. Your\n' +
         `  pre-repair files are intact in the backup at ${ctx.backupPath ?? '<dataDir>.wal-repair-backup-*'};\n` +
-        '  restore manually: move the backup\'s `pg_wal` dir back to `<dataDir>/pg_wal`\n' +
-        '  and its `pg_control` file back to `<dataDir>/global/pg_control`.' +
+        '  it is a copy of the whole folder. Restore manually, with gbrain stopped:\n' +
+        '  move the data dir aside and move the backup to its place.' +
         (ctx.detail ? `\n  Detail: ${ctx.detail}` : '');
     case 'not-attempted':
     default:
@@ -788,10 +792,10 @@ export function buildWalRepairNotice(receipt: WalRepairReceipt): string {
     '⚠️  gbrain repaired this brain\'s PGLite WAL in place.',
     `    Data dir: ${receipt.dataDir}`,
     `    Cause: torn WAL/checkpoint state from an unclean shutdown (issue #223 class).`,
-    `    Transactions not checkpointed before the corruption may be lost, and`,
+    `    Changes from just before the crash may be lost. The vector`,
     `    indexes are not rebuilt: pages written just before the crash can be`,
     `    missing from vector search while keyword search still finds them.`,
-    `    Pre-repair backup: ${receipt.backupPath}`,
+    `    The old folder, complete: ${receipt.backupPath}`,
     `    Next: rebuild the vector indexes with \`gbrain reindex --vectors\`,`,
     `    then run \`gbrain doctor\` to verify brain integrity.`,
     `    Disable auto-repair with GBRAIN_PGLITE_WAL_REPAIR=off.`,
@@ -991,6 +995,7 @@ export class PGLiteEngine implements BrainEngine {
     const opening = this._connectInternal(normalizedConfig, keepRepairEpisode).then(async () => {
       try {
         const openedPath = this._savedConfig?.database_path || normalizedPath;
+        if (openedPath) await finishWalRepair(openedPath, this.db);
         await configurePgliteCodecs(this.db);
         if (registerRoots && openedPath) clearLegacyMigrationReceipt(openedPath);
         if (registerRoots) await registerManagedFilesystemEngine(this, openedPath);
@@ -1067,7 +1072,7 @@ export class PGLiteEngine implements BrainEngine {
     const failedRepair = dataDir ? repairFailedMarkerForOpen(dataDir) : null;
     if (dataDir && failedRepair) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(dataDir, failedRepair); // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
     // Engine graduation: a tombstone, a stray datastore or a live run stops the open before the lock.
-    if (dataDir) { assertPgliteGraduationOpenable(dataDir, 'pre_lock'); assertSafePgliteDir(dataDir, { command: 'pglite' }); }
+    if (dataDir) { assertOpenedBrainNotGone(dataDir); assertPgliteGraduationOpenable(dataDir, 'pre_lock'); assertSafePgliteDir(dataDir, { command: 'pglite' }); }
     // Acquire file lock to prevent concurrent PGLite access (crashes with Aborted())
     this._lock = this._adoptedLock ?? await acquireLock(dataDir, withPgliteClosingWaitCap({}, getPgliteClosingWaitCapMs(this)));
     if (!this._lock.acquired) throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');
@@ -1101,9 +1106,10 @@ export class PGLiteEngine implements BrainEngine {
     // Embedded WASM/fsBundle/extension assets (Bun vfs #1340). Resolved once
     // here so both the initial create and the WAL-repair retry below share the
     // same compiled modules. Its `extensions` replaces the stock vector/pg_trgm.
-    const embedded = withSharedBuffers(await getEmbeddedPgliteOptions(), config.pglite_shared_buffers);
+    const embedded = { ...withSharedBuffers(await getEmbeddedPgliteOptions(), config.pglite_shared_buffers), parsers: EXACT_JSON_PARSERS };
     try {
       if (isLeafSymlink) throw { name: 'ErrnoError', errno: 20 }; // Emscripten NODEFS rejects leaf symlinks (ENOTDIR); fail closed before PGlite.create() with no async swap window
+      if (canonicalDir && cutShortRepairBackup(canonicalDir)) throw new Error('Aborted(): a repair of this brain was cut short, and has to be done again from its copy');
       this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir, loadDataDir, ...embedded })));
       if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir, pglite_wal_repair: undefined };
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
@@ -1132,6 +1138,7 @@ export class PGLiteEngine implements BrainEngine {
       const verdict = classifyPgliteInitError(original);
       let ctx: PgliteInitRepairContext = { repair: 'not-attempted' };
       let retryError: string | undefined;
+      const diskRefusal = canonicalDir ? probeDataDirWrite(canonicalDir) : null; // a full disk is never repaired as damage (#12138)
       if (!dataDir && !this._db) {
         let retried: PGLiteDB | null = null;
         try {
@@ -1154,7 +1161,7 @@ export class PGLiteEngine implements BrainEngine {
       if (verdict === 'wasm-abort') {
         if (!dataDir) {
           ctx = { repair: 'in-memory' };
-        } else if (config.pglite_wal_repair !== false) {
+        } else if (config.pglite_wal_repair !== false && !diskRefusal) {
           const attempt = await attemptWalRepairAndRetry(
             canonicalDir ?? dataDir,
             () => preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir ?? dataDir, ...embedded })),
@@ -1199,7 +1206,7 @@ export class PGLiteEngine implements BrainEngine {
         this._lock = null;
       }
       if (canonicalDir && repairFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir, repairFailed, original, wrapped.message); // engine-dynamic-import-ok: refusal path only
-      throw wrapped;
+      throw canonicalDir && diskRefusal ? diskUnwritableError(canonicalDir, diskRefusal, original) : wrapped;
     }
   }
   async disconnect(): Promise<void> {
@@ -1674,10 +1681,10 @@ export class PGLiteEngine implements BrainEngine {
     // got reimported). Same param shape as Postgres engine.
     if (opts?.afterDate) {
       params.push(opts.afterDate);
-      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
     const beforeDateParam = opts?.beforeDate ? `$${params.push(opts.beforeDate)}::text::timestamptz` : undefined;
-    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
+    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
     // v0.34.1 (#861 — P0 leak seal): source-isolation. Array wins over scalar.
     if (opts?.sourceIds && opts.sourceIds.length > 0) {
       params.push(opts.sourceIds);
@@ -1868,10 +1875,10 @@ export class PGLiteEngine implements BrainEngine {
     // v0.29.1 since/until parity (codex pass-1 #10).
     if (opts?.afterDate) {
       params.push(opts.afterDate);
-      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
     const beforeDateParam = opts?.beforeDate ? `$${params.push(opts.beforeDate)}::text::timestamptz` : undefined;
-    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
+    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
     // v0.34.1 (#861 — P0 leak seal): source-isolation for the chunk-grain
     // anchor primitive. Layer 7 two-pass walks from these anchors so a
     // foreign-source anchor would let the walk leak into foreign neighbors.

@@ -295,8 +295,8 @@ export function redactConfigValue(key: string, value: string): string {
   // Both scheme spellings — the old local regex only matched postgresql://,
   // so a postgres:// DSN's password echoed in the clear. redactPgUrl is the
   // canonical single home (drops the whole userinfo, both schemes).
-  if (/postgres(ql)?:\/\//.test(value)) return redactPgUrl(value);
   if (isSensitiveConfigKey(key)) return '***';
+  if (/postgres(ql)?:\/\//i.test(value)) return redactPgUrl(value);
   // #8920: userinfo (user:pass@) in a URL of any other scheme; an `@` after the host (a path, query or fragment) is not userinfo.
   return value.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/?#\s]*@/gi, '$1***@');
 }
@@ -344,9 +344,10 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
     console.error('[config] database_url must be a postgres:// or postgresql:// connection string.');
     process.exit(1);
   }
+  (await import('./config/host-connection-keys.ts')).refuseHostConnectionKeyForMount(key);
   const { configPath, isThinClient, saveConfig } = await import('../core/config.ts');
   const { readConfigFileStrict } = await import('../core/gbrain-home-guard.ts');
-  const cfg = (readConfigFileStrict(configPath) ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
+  const cfg = (readConfigFileStrict(configPath, { emptyIsAbsent: true }) ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
   if (isThinClient(cfg as Parameters<typeof isThinClient>[0])) {
     console.error('[config] this machine is a thin client (remote MCP) — a local database_url would conflict with the remote setup.');
     console.error('[config] To convert it to a local brain deliberately: gbrain init --url <conn> --force');
@@ -389,6 +390,7 @@ export async function tryRunConfigEngineFree(args: string[]): Promise<boolean> {
   (await import('./config/extra-words.ts')).refuseExtraConfigWords(args);
   if (args[1]?.startsWith('skills.resolver.') || args[1]?.startsWith('skills.follow.') || args[1] === 'skills.save_dir') return runSkillResolverKey(args);
   if (await (await import('./config/reserved-keys.ts')).runReservedConfigKey(args)) return true;
+  if (/^(search|context)\./.test(args[1] ?? '') && await hostBrainSelected() && await (await import('../cli/rust-next/config.ts')).runRustNextConfig(args)) return true;
   if (args[0] !== 'set') return false;
   const key = args[1];
   const value = args.slice(2).find((a) => !a.startsWith('-'));
@@ -476,12 +478,12 @@ async function refuseInvalidChronicleValue(key: string, value: string, force: bo
 }
 
 /**
- * #5876: an explicit `config set auto_chronicle` answers the default-on change, which clears the
- * durable doctor/advisor `auto_chronicle_default_on` notice. Best-effort: the value already persisted.
+ * #5876: an explicit `config set auto_chronicle` answers the default-on change, so the one-time
+ * upgrade notice does not print. Best-effort: the value already persisted.
  */
 async function acknowledgeAutoChronicle(engine: BrainEngine, value: string): Promise<void> {
   const { CHRONICLE_ACK_KEY, autoChronicleSetting } = await import('../core/chronicle/config.ts');
-  try { await engine.setConfig(CHRONICLE_ACK_KEY, new Date().toISOString()); } catch { /* the notice stays; harmless */ }
+  try { await engine.setConfig(CHRONICLE_ACK_KEY, new Date().toISOString()); } catch { /* the notice prints once; harmless */ }
   if (autoChronicleSetting(value) === 'on') {
     console.log('Automatic event extraction is on: each eligible new or changed meeting, conversation or calendar page gets one paid chat call, bounded by chronicle.job_budget_usd per page and chronicle.auto_daily_limit per day.');
     console.log('To turn it off: gbrain config set auto_chronicle false');
@@ -509,7 +511,7 @@ async function setFileWriteWait(cfg: GBrainConfig, value: string, saveConfig: (c
 async function loadConfigStrictForWrite() {
   const { configPath, saveConfig } = await import('../core/config.ts');
   const { readConfigFileStrict } = await import('../core/gbrain-home-guard.ts');
-  return { cfg: (readConfigFileStrict(configPath) ?? { engine: 'pglite' }) as unknown as Parameters<typeof saveConfig>[0], saveConfig };
+  return { cfg: (readConfigFileStrict(configPath, { emptyIsAbsent: true }) ?? { engine: 'pglite' }) as unknown as Parameters<typeof saveConfig>[0], saveConfig };
 }
 
 async function setFilePlaneKey(key: string, value: string, tail: string[]): Promise<void> {
@@ -1187,7 +1189,9 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         // mount must not opt the host's conversations into banking.
         console.log(`[config] mounted brain selected — the machine-local mirror belongs to the host brain and is untouched (DB row only; the mount's serve reads the DB plane).`);
       }
+      let wasOff = false;
       try {
+        wasOff = await engine.getConfig('memory.auto_writeback') === 'off';
         await engine.setConfig(key, normalized);
       } catch (e) {
         // Non-zero exit (adversarial review, this wave): the serve-side gate
@@ -1203,6 +1207,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       if (key === 'memory.auto_writeback' && normalized !== 'off') {
         console.log('Ambient writeback enabled. Running stdio serves pick it up on restart; HTTP serves on the next request.');
         console.log('To install the managed harness instruction blocks: gbrain bootstrap harness --yes');
+        if (wasOff) console.log((await import('../core/facts/writeback-config.ts')).WRITEBACK_OPEN_SESSION_NOTE);
       }
       if (key === 'memory.auto_writeback' && normalized === 'off') {
         // The off switch gates instructions + extraction immediately, but

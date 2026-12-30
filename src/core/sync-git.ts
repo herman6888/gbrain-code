@@ -11,7 +11,7 @@ import type { BrainEngine } from './engine.ts';
 import { resolveSlugForPath, DEFAULT_SOURCE_ID } from './sync.ts';
 import { DELETE_BATCH_SIZE } from './engine-constants.ts';
 import { invalidateGitListingCache, knownOutsideGitRepo, noteGitFailure } from './git-visible-files.ts';
-import { hasUnresolvedDbOnlyDeclaration, loadStorageConfig, slugFolder } from './storage-config.ts';
+import { foldersOnDisk, hasUnresolvedDbOnlyDeclaration, loadStorageConfig, slugFolder } from './storage-config.ts';
 import { GIT_READ_ENV, gitChildEnv } from './git-env.ts';
 import { recordCommit, recordIntent } from './git/commit-ledger.ts';
 import { OWNED_FOLDER_ROOT } from './owned-folder/root.ts';
@@ -76,6 +76,14 @@ function normalizeOriginPath(p: string): string {
   return p.replace(/\\/g, '/');
 }
 
+/**
+ * True when a page's recorded origin is the removed file. Another separator spelling is the same file (a row recorded on
+ * Windows) unless `remains` says a file of that very name is still in the source: outside Windows `a\b.ts` and `a/b.ts` are two files (#12522).
+ */
+function isRemovedOrigin(origin: string, removed: string, remains?: (path: string) => boolean): boolean {
+  return origin === removed || (normalizeOriginPath(origin) === normalizeOriginPath(removed) && !remains?.(origin));
+}
+
 /** One-line operator warning for a refused resolution (#3942). */
 export function refusedRemovedPathMessage(r: RefusedSlugResolution): string {
   if (r.claimants) {
@@ -120,6 +128,7 @@ export async function resolveSlugsForRemovedPaths(
   engine: BrainEngine,
   paths: string[],
   sourceId: string | undefined,
+  remains?: (path: string) => boolean,
 ): Promise<RemovedPathSlugResolution> {
   const slugs = new Map<string, string>();
   const refused: RefusedSlugResolution[] = [];
@@ -220,9 +229,7 @@ export async function resolveSlugsForRemovedPaths(
     // live row that records the removed path itself as its origin. Refuse
     // only when every live row positively names a DIFFERENT origin file.
     const anyNullOrigin = origins.some(o => o == null);
-    const anyMatch = origins.some(
-      o => o != null && normalizeOriginPath(o) === normalizeOriginPath(f.path),
-    );
+    const anyMatch = origins.some(o => o != null && isRemovedOrigin(o, f.path, remains));
     if (origins.length > 0 && !anyNullOrigin && !anyMatch) {
       // All origins are non-null mismatches; origins[0] is source_id-ordered,
       // so the reported path is deterministic.
@@ -245,8 +252,9 @@ export async function resolveRemovedPathSlug(
   path: string,
   sourceId: string | undefined,
   warn: (msg: string) => void,
+  remains?: (path: string) => boolean,
 ): Promise<string | undefined> {
-  const res = await resolveSlugsForRemovedPaths(engine, [path], sourceId);
+  const res = await resolveSlugsForRemovedPaths(engine, [path], sourceId, remains);
   for (const r of res.refused) warn(refusedRemovedPathMessage(r));
   return res.slugs.get(path);
 }
@@ -567,8 +575,8 @@ export function createSyncBaselineCommit(repoPath: string): void {
   // `:!dir` shorthand) so a db_only dir name that itself starts with a
   // pathspec magic character like `:` is excluded literally rather than
   // reinterpreted (round 9, P2).
-  // gbrain saves a new page of `Meeting Notes/` in `meeting-notes/`, so both names stay out, as in `manageGitignore`.
-  const excludePathspecs = [...new Set(dbOnlyDirs.flatMap(dir => [dir, slugFolder(dir) ?? dir])), OWNED_FOLDER_ROOT].map((dir) => `:(exclude,literal)${dir}`);
+  // gbrain saves a new page of `Meeting Notes/` in `meeting-notes/`, and `media/` names a folder `Media/` too: every such folder stays out, as in `manageGitignore`.
+  const excludePathspecs = [...new Set(dbOnlyDirs.flatMap(dir => [dir, slugFolder(dir) ?? dir, ...foldersOnDisk(repoPath, dir)])), OWNED_FOLDER_ROOT].map((dir) => `:(exclude,literal)${dir}`);
   // Clear the index before staging (round 6, P1): the unborn-HEAD
   // recovery site can reach this function with a repo whose index
   // already has entries staged from some OTHER prior operation (a manual

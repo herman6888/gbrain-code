@@ -114,7 +114,6 @@ src/commands/doctor/checks/core-memory.ts#coreMemoryCheck	catch_empty	1
 src/commands/doctor/checks/core-memory.ts#coreMemoryCheck	promise_catch_empty	2
 src/commands/doctor/checks/cron-gbrain-home.ts#readScript	catch_empty	1
 src/commands/doctor/checks/data-integrity.ts#runCrossModal	capability_refusal_swallowed	2
-src/commands/doctor/checks/data-integrity.ts#runCrossModal	catch_empty	2
 src/commands/doctor/checks/data-integrity.ts#runCrossModal	promise_catch_empty	2
 src/commands/doctor/checks/data-integrity.ts#runMarkdownBody	capability_refusal_swallowed	2
 src/commands/doctor/checks/data-integrity.ts#runMarkdownBody	promise_catch_empty	1
@@ -225,7 +224,6 @@ src/commands/doctor/checks/memory-writeback.ts#buildMemoryWritebackCheck	capabil
 src/commands/doctor/checks/memory-writeback.ts#buildMemoryWritebackCheck	catch_empty	7
 src/commands/doctor/checks/memory-writeback.ts#buildMemoryWritebackCheck	promise_catch_empty	1
 src/commands/doctor/checks/memory-writeback.ts#remoteFactReaders	catch_empty	2
-src/commands/doctor/checks/memory-writeback.ts#sessionCorpusDir	promise_catch_empty	1
 src/commands/doctor/checks/missing-recorded-files.ts#runMissingRecordedFiles	capability_refusal_swallowed	1
 src/commands/doctor/checks/ontology-facts.ts#ontologyFactsCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/origin-twins.ts#runOriginTwins	capability_refusal_swallowed	1
@@ -472,10 +470,8 @@ src/commands/setup-brain-layout.ts#countNotes>walk	catch_empty	1
 src/commands/setup-brain-layout.ts#noteTitle	catch_empty	1
 src/commands/setup-openclaw-wakeshift.ts#openclawGatewayBind	catch_empty	1
 src/commands/setup-serves.ts#isScript	catch_empty	1
-src/commands/shared-exposure-local.ts#claudeCodeChannelPlugins	catch_empty	1
 src/commands/skillify-check.ts#recentlyModified	catch_empty	1
 src/commands/skillify-check.ts#runSkillifyCheckTarget	catch_empty	1
-src/commands/skillpack.ts#cmdRegistry	catch_empty	1
 src/commands/skillpack/harness.ts#dualPlaneConfig	catch_empty	1
 src/commands/skillpack/health.ts#skillHealthFor	catch_empty	1
 src/commands/skillpack/scaffold.ts#cmdScaffold	catch_empty	1
@@ -581,7 +577,6 @@ src/core/advisor/collect-schema-pack.ts#collectSchemaPack.collect	catch_empty	1
 src/core/advisor/collect-setup-smells.ts#dbBool	catch_empty	1
 src/core/advisor/collect-stalled-jobs.ts#collectStalledJobs.collect	capability_refusal_swallowed	1
 src/core/advisor/collect-uninstalled-brain-pack.ts#collectUninstalledBrainPack.collect	catch_empty	1
-src/core/advisor/collect-writeback-consent.ts#collectWritebackConsent.collect	catch_empty	1
 src/core/agent-contract-log.ts#appendBoundedJsonl	catch_empty	1
 src/core/agent-contract-log.ts#readAgentContractEvents	catch_empty	1
 src/core/agent-install/setup.ts#artifactUsable	catch_empty	1
@@ -697,7 +692,6 @@ src/core/bootstrap/verify.ts#checkInertSkills<anon@1>	catch_empty	1
 src/core/bootstrap/verify.ts#persistVerifyRun	catch_empty	1
 src/core/bootstrap/verify.ts#removeProbes	capability_refusal_swallowed	1
 src/core/bootstrap/verify.ts#removeProbes	catch_empty	1
-src/core/bootstrap/verify.ts#resolveSourceIdCollision	capability_refusal_swallowed	1
 src/core/bootstrap/verify.ts#runRoundtrip	capability_refusal_swallowed	1
 src/core/bootstrap/verify.ts#verifyWorkspace	capability_refusal_swallowed	1
 src/core/brain-repo-durability.ts#appendPushLog	catch_empty	1
@@ -811,7 +805,6 @@ src/core/context/proactive-brief.ts#counterpartyEmails	capability_refusal_swallo
 src/core/context/proactive-brief.ts#counterpartyEmails	promise_catch_empty	1
 src/core/context/proactive-brief.ts#googleSources	capability_refusal_swallowed	1
 src/core/context/proactive-brief.ts#googleSources	catch_empty	1
-src/core/context/recall-needed.ts#fireRetrieval	promise_catch_empty	1
 src/core/context/reflex.ts#warmReflex	catch_empty	1
 src/core/context/resolve-ipc.ts#ensureIpcSecretAtPath	catch_empty	1
 src/core/context/resolve-ipc.ts#readIpcSecret	catch_empty	1
@@ -927,7 +920,6 @@ src/core/egress-budget.ts#resultByteCap	catch_empty	1
 src/core/eligibility/policy.ts#loadTrustReadConfig>read	catch_empty	1
 src/core/eligibility/scan.ts#currentCursor	promise_catch_empty	2
 src/core/eligibility/stamp.ts#applyFenceRowTrust	catch_empty	1
-src/core/eligibility/stamp.ts#heldFenceLines	catch_empty	1
 src/core/eligibility/stamp.ts#stampPageTrust	catch_empty	1
 src/core/eligibility/stamp.ts#stampRowTrust	catch_empty	1
 src/core/embed-backfill-submit.ts#keylessEmbedBackfill	promise_catch_empty	1
@@ -1068,7 +1060,6 @@ src/core/git/redact-finish.ts#sourceRoots	capability_refusal_swallowed	1
 src/core/git/redact-finish.ts#sourceRoots	catch_empty	1
 src/core/git/skipped-paths.ts#validGitDir	catch_empty	1
 src/core/git/untrack-admission.ts#untrackAdmitted	catch_empty	1
-src/core/git/upstream-history.ts#upstreamBeforeFetch	catch_empty	1
 src/core/github-source.ts#fetchChecks	catch_empty	1
 src/core/github-source.ts#readStoredUpdatedAt	catch_empty	1
 src/core/github-source.ts#runGitHubSyncInner	catch_empty	1
@@ -1537,7 +1528,6 @@ src/core/pglite-repair-consent.ts#pathArgs	catch_empty	1
 src/core/pglite-repair.ts#closeRepairEpisodeIfOpen	catch_empty	1
 src/core/pglite-repair.ts#inspectPgliteDataDir	catch_empty	3
 src/core/pglite-repair.ts#listRepairBackups	catch_empty	1
-src/core/pglite-repair.ts#repairPgliteWal>pruneEmptyBackup	catch_empty	1
 src/core/pglite-repair.ts#validateWalRepairTarget	catch_empty	1
 src/core/pid1-reaper.ts#scanZombieChildren	catch_empty	2
 src/core/planner-stats.ts#plannerAutoAnalyzeEnabled	catch_empty	1
@@ -1670,8 +1660,6 @@ src/core/search/filter-hint.ts#packTypeNames	catch_empty	1
 src/core/search/hybrid/alias-resolved.ts#readAliasCanonicals	catch_empty	1
 src/core/search/hybrid/cache-stages.ts#prepareSemanticCache	promise_catch_empty	2
 src/core/search/hybrid/request.ts#resolveHybridRequest	promise_catch_empty	2
-src/core/search/ignored-privacy-labels.ts#ignoredPrivacyLabelRunNotice	catch_empty	1
-src/core/search/ignored-privacy-labels.ts#withIgnoredPrivacyLabelNotice	catch_empty	1
 src/core/search/image-vector-presence.ts#brainHasImageVectors	capability_refusal_swallowed	1
 src/core/search/keyword-or-rarity.ts#rankOrFallbackByRarity	promise_catch_empty	1
 src/core/search/keyword-paging.ts#keywordOnlyBounds<anon@2>	promise_catch_empty	1	landed on master (#9981) after this guard was written; known debt, fix by a typed degraded marker
@@ -1713,7 +1701,6 @@ src/core/secret-store/keyring.ts#currentId	catch_empty	1
 src/core/secret-store/keyring.ts#escrowExported	catch_empty	1
 src/core/secret-store/keyring.ts#keyringStatus	catch_empty	1
 src/core/secret-store/keyring.ts#readKeyFile	catch_empty	1
-src/core/secret-store/spool.ts#allowedLocally	catch_empty	1
 src/core/secret-store/spool.ts#readSpool	catch_empty	1
 src/core/secret-store/spool.ts#readSpool<anon@2>	catch_empty	1
 src/core/self-upgrade-recovery.ts#readLastUpgrade	catch_empty	1

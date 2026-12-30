@@ -72,6 +72,7 @@ test('clearFenceHoldRows retains its master statement and bind vector', async ()
   expect(calls).toEqual([{ text: `DELETE FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held' AND held_reason IN ('fence_absent','no_proof')`, params: ['src', 'facts', 'people/a'] }]);
 });
 
+// #11880 added the row condition of both outcome deletes and `visibility = 'world'`: they read the page's rows through its index.
 test('conversation publication leaves preserve master lock, outcome, move, stamp, narrow, and max-row statements', async () => {
   const { exec, calls } = recorder([[], [], [{ id: 8 }], [], [], [{ n: '6' }]]);
   await facts.lockPageById(exec, 7);
@@ -83,12 +84,12 @@ test('conversation publication leaves preserve master lock, outcome, move, stamp
   expect(calls).toEqual([
     { text: 'SELECT id FROM pages WHERE id = $1 FOR UPDATE', params: [7] },
     { text: `DELETE FROM facts
-      WHERE source_id=$1 AND source_markdown_slug=$2 AND source = ANY($3::text[]) RETURNING id`, params: ['src', 'notes/a', ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal']] },
+      WHERE source_id=$1 AND source_markdown_slug=$2 AND source = ANY($3::text[]) AND (expired_at IS NULL OR row_num IS NOT NULL) RETURNING id`, params: ['src', 'notes/a', ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal']] },
     { text: `UPDATE facts f SET source_window = r.w FROM jsonb_to_recordset($3::text::jsonb) AS r(k text, w jsonb)
     WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source LIKE 'cli:extract-conversation-facts%' AND (f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = r.k`, params: ['src', 'notes/a', JSON.stringify([{ k: '1:2:sha', w: { occurrence_id: 2, window_ordinal: 4, window_text_sha: 'next' } }])] },
     { text: `UPDATE facts f SET source_window = r.w FROM jsonb_to_recordset($1::text::jsonb) AS r(id bigint, w jsonb) WHERE f.id = r.id`, params: [JSON.stringify([{ id: 8, w: { occurrence_id: 2, window_ordinal: 4, window_text_sha: 'next' } }])] },
-    { text: `UPDATE facts SET visibility='private' WHERE source_id=$1 AND source_markdown_slug=$2
-    AND source LIKE 'cli:extract-conversation-facts%' AND visibility <> 'private'
+    { text: `UPDATE facts SET visibility='private', write_origin=COALESCE(write_origin, '{}'::jsonb) || jsonb_build_object('narrowed', now()) WHERE source_id=$1 AND source_markdown_slug=$2
+    AND source LIKE 'cli:extract-conversation-facts%' AND visibility = 'world'
     AND gbrain_fact_fingerprint(fact) IN (SELECT gbrain_fact_fingerprint(n) FROM unnest($3::text[]) AS n)`, params: ['src', 'notes/a', ['private fact']] },
     { text: 'SELECT max(row_num) AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', params: ['src', 'notes/a'] },
   ]);
@@ -113,7 +114,7 @@ test('conversation clear variants retain master statement order, whitespace, and
   const pageParams = ['src', 'notes/a', auditSources];
   expect(pageCalls).toEqual([
     { text: `UPDATE facts f SET dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params: pageParams },
-    { text: `WITH del AS (DELETE FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source = ANY($3::text[]) RETURNING 1)
+    { text: `WITH del AS (DELETE FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source = ANY($3::text[]) AND (f.expired_at IS NULL OR f.row_num IS NOT NULL) RETURNING 1)
     SELECT COUNT(*)::text AS count FROM del`, params: pageParams },
     { text: `WITH up AS (UPDATE facts f SET expired_at=now(), write_origin=${replacedOrigin}, dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
     WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NULL AND NOT (f.source = ANY($3::text[])) AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' RETURNING 1)
@@ -134,7 +135,7 @@ test('facts read and relink leaves retain their master statements and bind vecto
        LIMIT 1`, params: ['src', ['(^|/)alice(-|$)'], ['ali']] },
     { text: 'UPDATE facts SET expired_at = now() WHERE source_id = $1 AND id = ANY($2::bigint[]) AND expired_at IS NULL RETURNING id', params: ['src', [1, 2]] },
     { text: `SELECT f.id, f.source_id, f.entity_slug, f.fact, f.kind, f.visibility, f.notability, f.context, f.valid_from, f.valid_until, f.source,
-  f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to, f.dimension, EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL) AS page_exists,
+  f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to, f.trust_tier, f.write_origin, f.dimension, EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL) AS page_exists,
     EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NOT NULL) AS page_deleted FROM facts f
     WHERE f.source_id=$1 AND f.row_num IS NULL AND f.expired_at IS NULL ORDER BY f.entity_slug NULLS FIRST, f.id`, params: ['src'] },
     { text: 'UPDATE facts SET entity_slug=$3, source_markdown_slug=$3, row_num=$4::integer, context=$5 WHERE source_id=$1 AND id=$2 AND entity_slug IS NULL AND row_num IS NULL AND source_markdown_slug IS NULL AND expired_at IS NULL RETURNING id', params: ['src', 8, 'people/a', 3, 'c'] },

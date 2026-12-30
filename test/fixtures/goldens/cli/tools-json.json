@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 375514,
-    "stdoutSha256": "9ff8bd5c4cfca63c054c3c6b3cd413ceb5b54195d577a99fa018e7ce51599976",
+    "stdoutBytes": 375776,
+    "stdoutSha256": "3b73d0bad866b1c0412ab4516cb91480fd71a032cd57d280ae459a9553874042",
     "toolNames": [
       "remember",
       "entity",
@@ -2782,7 +2782,7 @@
               "type": "string"
             },
             "valid_from": {
-              "description": "When the relationship started (YYYY-MM-DD), for dated relations such as works_at or invested_in.",
+              "description": "When the relationship started (YYYY-MM-DD), for dated relations such as works_at or invested_in. Dates of another period (left and rejoined) are kept beside the earlier ones.",
               "type": "string"
             },
             "valid_until": {
@@ -9003,6 +9003,7 @@
           "session_id": "string?",
           "since": "string?",
           "source_id": "string?",
+          "source_ids": "array?",
           "window": "string?"
         },
         "required_scopes": [],
@@ -9110,6 +9111,13 @@
             "source_id": {
               "description": "Resolve entities in this source only. Default: your source first, then every source you can read.",
               "type": "string"
+            },
+            "source_ids": {
+              "description": "Resolve entities in these sources only.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "window": {
               "description": "For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is.",
@@ -10803,7 +10811,7 @@
         "scope": "read"
       },
       {
-        "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team. Refuses full account or card numbers.",
+        "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,

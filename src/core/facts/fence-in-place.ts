@@ -17,6 +17,7 @@ import {
   type FactsFenceColumn, type FactsFenceParseOpts, type FactsFenceParseResult, type NewFactRow, type ParsedFact,
 } from '../facts-fence.ts';
 import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
+import type { ClaimOrigin } from './claim-origin.ts';
 import { strikeFactsFenceRows } from './withdrawal-overlay.ts';
 
 type NumberedRow = NewFactRow & { rowNum: number };
@@ -97,6 +98,17 @@ export function setFactRowVisibility(body: string, rowNum: number, to: (fact: Pa
   return after.warnings.length === 0 && after.facts.length === parsed.facts.length && sameRows(parsed.facts.map(fact => fact === target ? { ...fact, visibility } : fact), after, new Set()) ? next : null;
 }
 
+/** The `facts` whose row this table states, unstruck, at `visibility`: those setFactRowVisibility can change. None when the table cannot be read. */
+export function factsStatedIn<T extends IndexedFact & { row_num: number | null }>(body: string, facts: readonly T[], visibility: ParsedFact['visibility'], opts: FactsFenceParseOpts): T[] {
+  const parsed = parseFactsFenceFor(body, opts);
+  if (parsed.warnings.length > 0) return [];
+  const rows = new Map(parsed.facts.map(row => [row.rowNum, row]));
+  return facts.filter(fact => {
+    const row = fact.row_num === null ? undefined : rows.get(fact.row_num);
+    return !!row && row.active && row.visibility === visibility && rowHoldsFact(row, fact, opts.slug);
+  });
+}
+
 /**
  * `endFactRow` on the section of `page` that holds the fact: above the `<!-- timeline -->` marker, else below it
  * (#13338). Both tables can use the number, so the row has to state the fact. Null when no section holds it.
@@ -108,6 +120,18 @@ export function endFactRowInPage<T extends { compiled_truth: string | null; time
     if (next !== null) return { ...page, [key]: next };
   }
   return null;
+}
+
+/** `body` with the note of row `rowNum` naming `origin`, or none (claim-origin.ts); every other line and cell stays. Null when the table cannot be read or no longer holds the row. */
+export function noteFactRow(body: string, rowNum: number, origin: ClaimOrigin | undefined, opts?: FactsFenceParseOpts): string | null {
+  const parsed = parseFactsFenceFor(body, opts);
+  const target = parsed.facts.find(fact => fact.rowNum === rowNum);
+  if (parsed.warnings.length > 0 || !target || hasRepeatedSectionFactsFence(body)) return null;
+  const { beginIdx, endIdx } = locateOutsideCode(body, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
+  const blockEnd = endIdx + FACTS_FENCE_END.length;
+  const next = body.slice(0, beginIdx) + strikeFactsFenceRows(body.slice(beginIdx, blockEnd), new Map([[rowNum, { ...target, origin }]]), true) + body.slice(blockEnd);
+  const after = parseFactsFenceFor(next, opts);
+  return after.warnings.length === 0 && after.facts.find(fact => fact.rowNum === rowNum)?.origin === origin && sameRows(parsed.facts, after, new Set([rowNum])) ? next : null;
 }
 
 /** `body` with `rows` added after the last line of its facts table, which holds other text too. Throws `FenceRewriteRefusal` when that cannot keep the rows it has. */

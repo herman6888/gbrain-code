@@ -431,6 +431,10 @@ holds it (`target_not_imported`), or when more than one file or old page has tha
 text (`several_files`). The old page then keeps its records past the cleanup, and
 the pair is listed under `identity_downgrades` with that reason.
 
+When the file is renamed back, the records go home with it. After a `git revert`,
+which brings both files back, they stay on the page they joined, and the sync
+says so once (`page_back_without_records`).
+
 Git reports a move that also changed the file as a similarity guess (`R087`),
 and two template-shaped files moved in one commit can be paired the wrong way
 round (#6729). So sync keeps the page identity across an inexact rename only
@@ -745,7 +749,7 @@ vars — incident-time escape hatches, not everyday knobs.
    secret, otherwise it pushes
    the local commits merged with the upstream in memory, the same publish as
    `gbrain git commit-push --push-only --keep-checkout` run as a child process
-   with `--scan-secrets` (it skips the checkout's pre-push hook), and fast-forwards
+   with `--scan-secrets` (your own [`pre-push` hook](shared-checkout-git.md#your-own-hooks) can refuse it), and fast-forwards
    to the merge. It never moves the checkout to merge, a conflicting file refuses
    `integrate_conflict` naming it with nothing pushed (with `gbrain.quarantine`
    on, the remote's version is published, this machine's is kept under
