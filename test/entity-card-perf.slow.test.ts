@@ -35,11 +35,12 @@
  * protocol doc promises are "zero-LLM, sub-second": context_pack (8 standing
  * entities → assembleContextPack, the seam the `context_pack` op handler
  * calls) and delta (a ~150-page changed slice behind a cursor →
- * assembleDeltaContext). Each gate compares a tight median and a p99 at twice
- * its ratio with the same-pass machine reference. context_pack uses sample()
- * (steal-filtered thread CPU time) across 3 bracketed passes plus a paired
- * pack/8-cards ratio guard (canceling runner CPU speed while retaining
- * wall-clock p50/p99 logging).
+ * assembleDeltaContext). delta's median limit is a paired ratio with a fixed
+ * planning query (delta's time is mostly Postgres planning its visibility SQL),
+ * with a wall p99 backstop against the machine reference. context_pack's median limit is the
+ * paired pack/8-cards ratio, with the card's own gate above bounding the eight
+ * cards; its p99 (sample()'s steal-filtered thread CPU time, 3 bracketed passes)
+ * and wall p99 keep the machine reference as a backstop.
  *
  * Entity recall: the `entity` verb's path (includeReferences: referenced_by
  * groups + coverage) has two gates on the same corpus. Ordinary entities' p99 is
@@ -67,7 +68,7 @@ import {
   type PerfAttemptMetrics,
 } from './helpers/perf-receipt.ts';
 import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
-import { betweenReferences, measureMachineReference } from './helpers/machine-reference.ts';
+import { betweenReferences, measureMachineReference, planningReference } from './helpers/machine-reference.ts';
 import {
   assembleContextPack,
   assembleDeltaContext,
@@ -94,16 +95,19 @@ const BUDGET_MULTIPLIER = Number(process.env.GBRAIN_TEST_PERF_BUDGET_MULTIPLIER)
 //   entity card (median of 3 passes) p50 ratio: 5 CI runs 0.559-0.715, 2-vCPU sandbox 0.603-0.680;
 //     p99 ratio 0.70-1.41. With a 40% busy-wait added to buildEntityCard the p50 ratio read 0.913
 //     (slow sandbox) and 0.939 (fast sandbox).
-//   context_pack p50 ratio: 5 CI runs 8.11-9.63, sandbox 8.47; p99 ratio 8.7-12.3. +40%: 11.02.
-//   delta wall p50 ratio: 5 CI runs 0.403-0.451, sandbox 0.387; p99 ratio 0.43-0.80.
+//   context_pack p99 ratio 8.0-12.3 (backstop only). Its median against the reference is logged, not
+//     gated: it read 7.4-11.7 on unchanged code, because the pack's and the cards' queries can run
+//     slower on a runner whose reference does not. Pack over its eight cards read 1.82-2.04 in the
+//     same runs.
+//   delta wall p99 ratio 0.43-0.80 (backstop only). Its median against the reference is logged, not
+//     gated: it read 0.39-0.61 on unchanged code, 0.49 and 0.61 on the same commit, because planning
+//     delta's SQL can run slower in a process whose reference does not.
 // The median has a tight ceiling and the p99 one twice as wide: a 40% slowdown lifts the median by
 // 40% and fails the tight ceiling while one pass's tail spike stays under the wide one.
 const ENTITY_CARD_MEDIAN_RATIO_CEILING = 0.77; // 0.559-0.715 observed; a +40% card reads 0.79-0.94
 const ENTITY_CARD_P99_RATIO_CEILING = ENTITY_CARD_MEDIAN_RATIO_CEILING * 2;
-const PACK_MEDIAN_RATIO_CEILING = 10.4;         // 8.1-9.6 observed; a +40% pack reads 11.0+
-const PACK_P99_RATIO_CEILING = PACK_MEDIAN_RATIO_CEILING * 2;
-const DELTA_MEDIAN_RATIO_CEILING = 0.55;        // 0.39-0.45 observed; a +40% delta reads 0.54-0.63
-const DELTA_P99_RATIO_CEILING = DELTA_MEDIAN_RATIO_CEILING * 2;
+const PACK_P99_RATIO_CEILING = 20.8;
+const DELTA_P99_RATIO_CEILING = 1.1;
 const BACKSTOP_BUDGET_REFERENCE_MS = 96;     // hub 1000 ms backstop at the calibration machine
 const BOUNDARY_WARMUP = 10;
 const BOUNDARY_MEASURED = 100; // p99 index 98 — second-largest, not the raw max
@@ -114,14 +118,17 @@ const BOUNDARY_MEASURED = 100; // p99 index 98 — second-largest, not the raw m
 // against the unchanged 1000ms SLA bar.
 const PACK_PASSES = 3;
 const PACK_SLOTS = 34;
-// Paired ratio guard: alternating pack vs its 8 raw buildEntityCard calls on
-// the exact same entities cancels runner CPU speed (calibrated median ~2.2x,
-// range 1.9x..2.4x across repeated runs; ceiling 4x catches pack-level N+1 or
-// unbatched regressions).
+// Paired ratio limit: alternating pack vs its 8 raw buildEntityCard calls on
+// the exact same entities cancels runner CPU and query speed (29 CI runs read
+// 1.82x..2.04x, so a +40% pack reads 2.55x or more).
 const PACK_RATIO_PAIRS = 10;
-const PACK_RATIO_CEILING = 4;
+const PACK_RATIO_CEILING = 2.5;
 const DELTA_CHANGED_PAGES = 150; // realistic heartbeat slice (spec: ~50-200 changed)
 const DELTA_CHANGED_FACTS = 100;
+// Paired ratio limit: alternating delta vs the fixed planning query (test/helpers/machine-reference.ts)
+// on the same engine cancels runner CPU, cache, JIT and planning speed.
+const DELTA_PLANNING_PAIRS = 100;
+const DELTA_PLANNING_RATIO_CEILING = 5.5;
 // entity p99 ≤ 100× max(getPage p50, 1ms) — see the calibration note above.
 // (100×, not 50×: at the 1ms getPage floor, 50× would cap p99 at 50ms — stricter
 // than the 100ms absolute budget — and tripped on fast runners where a p99 tail
@@ -561,7 +568,7 @@ describe('entity verb with referenced_by (entity recall)', () => {
 });
 
 describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
-  it(`pack cpu p50 ≤ ${PACK_MEDIAN_RATIO_CEILING * BUDGET_MULTIPLIER}× and p99 ≤ ${PACK_P99_RATIO_CEILING * BUDGET_MULTIPLIER}× the same-pass machine reference with ${PACK_DEFAULT_MAX_ENTITIES} standing entities on ${PAGES} pages`, async () => {
+  it(`pack cpu p50 ≤ ${PACK_RATIO_CEILING}× its eight cards and p99 ≤ ${PACK_P99_RATIO_CEILING * BUDGET_MULTIPLIER}× the same-pass machine reference with ${PACK_DEFAULT_MAX_ENTITIES} standing entities on ${PAGES} pages`, async () => {
     // 8 standing entities per call, rotated across the 50 targets and the
     // three resolution arms (alias / exact title / exact slug) so no single
     // card shape dominates the tail.
@@ -707,11 +714,9 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
     pairPackCpus.sort((a, b) => a - b);
     pairCardsCpus.sort((a, b) => a - b);
 
-    const p50Ceiling = PACK_MEDIAN_RATIO_CEILING * BUDGET_MULTIPLIER;
     const p99Ceiling = PACK_P99_RATIO_CEILING * BUDGET_MULTIPLIER;
     const referenceCpuMs = median(passes.map(p => p.referenceCpuMs));
     const referenceWallMs = median(passes.map(p => p.referenceWallMs));
-    const medianBudgetMs = p50Ceiling * referenceCpuMs;
     const p99BudgetMs = p99Ceiling * referenceCpuMs;
     const wallBudgetMs = p99Ceiling * referenceWallMs;
 
@@ -723,10 +728,10 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
       `| paired pack/8-cards=${pairedRatio.toFixed(2)}x (median of ${PACK_RATIO_PAIRS} pairs, ` +
       `${ratios[0]!.toFixed(2)}x..${ratios.at(-1)!.toFixed(2)}x; pack cpu p50=${percentile(pairPackCpus, 50).toFixed(1)}ms ` +
       `vs 8-cards cpu p50=${percentile(pairCardsCpus, 50).toFixed(1)}ms; ceiling ${PACK_RATIO_CEILING}x) ` +
-      `| same-pass machine reference ratios: p50=${cpuP50Ratio.toFixed(2)} (ceiling ${p50Ceiling}) ` +
+      `| same-pass machine reference ratios: p50=${cpuP50Ratio.toFixed(2)} (logged only) ` +
       `p99=${cpuP99Ratio.toFixed(2)} (ceiling ${p99Ceiling}) wall p99=${wallP99Ratio.toFixed(2)} (ceiling ${p99Ceiling}) ` +
       `| reference cpu=${referenceCpuMs.toFixed(1)}ms wall=${referenceWallMs.toFixed(1)}ms ` +
-      `| median budget=${medianBudgetMs.toFixed(0)}ms p99 budget=${p99BudgetMs.toFixed(0)}ms wall budget=${wallBudgetMs.toFixed(0)}ms`,
+      `| p99 budget=${p99BudgetMs.toFixed(0)}ms wall budget=${wallBudgetMs.toFixed(0)}ms`,
     );
 
     perfReceipt.gates.context_pack = {
@@ -744,19 +749,17 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
       all_passes_wall_p95_ms: roundMs(percentile(allWalls, 95)),
       all_passes_wall_p99_ms: roundMs(percentile(allWalls, 99)),
       attempts,
-      threshold_ms: roundMs(medianBudgetMs),
+      threshold_ms: roundMs(p99BudgetMs),
       wall_threshold_ms: roundMs(wallBudgetMs),
       ratio_observed: roundMs(pairedRatio),
       ratio_ceiling: PACK_RATIO_CEILING,
       p99_threshold_ms: roundMs(p99BudgetMs),
       median_ratio_observed: roundMs(cpuP50Ratio),
-      median_ratio_ceiling: p50Ceiling,
       p99_ratio_observed: roundMs(cpuP99Ratio),
       p99_ratio_ceiling: p99Ceiling,
       wall_ratio_observed: roundMs(wallP99Ratio),
       wall_ratio_ceiling: p99Ceiling,
       passed:
-        cpuP50Ratio <= p50Ceiling &&
         cpuP99Ratio <= p99Ceiling &&
         wallP99Ratio <= p99Ceiling &&
         pairedRatio <= PACK_RATIO_CEILING,
@@ -764,8 +767,6 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
     perfReceipt.generated_at = new Date().toISOString();
     writeEntityCardPerfReceipt(perfReceipt);
 
-    // gstack-timing-ok: MEMORY_VERBS_v1 sub-second context_pack SLA contract, compared with the reference measured around each pass
-    expect(cpuP50Ratio).toBeLessThanOrEqual(p50Ceiling);
     // gstack-timing-ok: p99 backstop at twice the median ceiling, compared with the reference measured around each pass
     expect(cpuP99Ratio).toBeLessThanOrEqual(p99Ceiling);
     // gstack-timing-ok: loose wall-clock backstop catches async/lock stalls invisible to threadCpuUsage
@@ -775,7 +776,7 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
 });
 
 describe('delta p99 latency gate (v0.45.7 ambient recall)', () => {
-  it(`delta wall p50 ≤ ${DELTA_MEDIAN_RATIO_CEILING * BUDGET_MULTIPLIER}× and p99 ≤ ${DELTA_P99_RATIO_CEILING * BUDGET_MULTIPLIER}× the same-pass machine reference over a ${DELTA_CHANGED_PAGES}-page changed slice`, async () => {
+  it(`delta wall p50 ≤ ${DELTA_PLANNING_RATIO_CEILING * BUDGET_MULTIPLIER}× a fixed planning query and p99 ≤ ${DELTA_P99_RATIO_CEILING * BUDGET_MULTIPLIER}× the same-pass machine reference over a ${DELTA_CHANGED_PAGES}-page changed slice`, async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const db = (engine as any).db;
     // Realistic heartbeat slice: push 150 filler pages (+100 noise facts) one
@@ -823,15 +824,41 @@ describe('delta p99 latency gate (v0.45.7 ambient recall)', () => {
     }
     const p50Ratio = Math.min(...passes.map((pass) => pass.p50Ratio));
     const p99Ratio = Math.min(...passes.map((pass) => pass.p99Ratio));
-    const p50Ceiling = DELTA_MEDIAN_RATIO_CEILING * BUDGET_MULTIPLIER;
     const p99Ceiling = DELTA_P99_RATIO_CEILING * BUDGET_MULTIPLIER;
+
+    const planning = await planningReference(db);
+    const timed = async (work: () => Promise<unknown>): Promise<number> => {
+      const t0 = performance.now();
+      await work();
+      return performance.now() - t0;
+    };
+    const delta = () => assembleDeltaContext(engine, { sourceId: 'default', since });
+    for (let i = 0; i < BOUNDARY_WARMUP; i++) {
+      await planning();
+      await delta();
+    }
+    const pairs: Array<{ delta: number; planning: number }> = [];
+    for (let i = 0; i < DELTA_PLANNING_PAIRS; i++) {
+      if (i % 2 === 0) {
+        const deltaMs = await timed(delta);
+        pairs.push({ delta: deltaMs, planning: await timed(planning) });
+      } else {
+        const planningMs = await timed(planning);
+        pairs.push({ delta: await timed(delta), planning: planningMs });
+      }
+    }
+    const median = (xs: number[]) => percentile(xs.sort((a, b) => a - b), 50);
+    const pairedRatio = median(pairs.map((pair) => pair.delta / pair.planning));
+    const pairedCeiling = DELTA_PLANNING_RATIO_CEILING * BUDGET_MULTIPLIER;
 
     // eslint-disable-next-line no-console
     console.log(
       `[delta-perf] corpus=${PAGES}p+${LINKS}l+${ALIASES}a+${FACTS}f ` +
       `changed=${DELTA_CHANGED_PAGES}p+${DELTA_CHANGED_FACTS}f passes=` +
       passes.map((pass) => `p50=${pass.p50.toFixed(2)}ms p99=${pass.p99.toFixed(2)}ms ref=${pass.wallMs.toFixed(1)}ms ratio p50=${pass.p50Ratio.toFixed(3)} p99=${pass.p99Ratio.toFixed(3)}`).join(' | ') +
-      ` | ratios p50=${p50Ratio.toFixed(3)} (ceiling ${p50Ceiling}) p99=${p99Ratio.toFixed(3)} (ceiling ${p99Ceiling})`,
+      ` | ratios p50=${p50Ratio.toFixed(3)} (logged only) p99=${p99Ratio.toFixed(3)} (ceiling ${p99Ceiling})` +
+      ` | paired delta/planning=${pairedRatio.toFixed(2)}x (median of ${DELTA_PLANNING_PAIRS} pairs; delta p50=${median(pairs.map((pair) => pair.delta)).toFixed(2)}ms ` +
+      `vs planning p50=${median(pairs.map((pair) => pair.planning)).toFixed(2)}ms; ceiling ${pairedCeiling}x)`,
     );
 
     // Real-work guards: the 150-page slice overflows the 50-page fetch limit
@@ -840,8 +867,8 @@ describe('delta p99 latency gate (v0.45.7 ambient recall)', () => {
     expect(lastPages).toBe(DELTA_PAGE_FETCH_LIMIT);
     expect(lastOverflow).toBe(true);
     expect(lastFacts).toBeGreaterThan(0);
-    expect(p50Ratio).toBeLessThanOrEqual(p50Ceiling); // gstack-timing-ok: delta median's machine-scaled SLA, compared with the reference measured around the pass
-    expect(p99Ratio).toBeLessThanOrEqual(p99Ceiling); // gstack-timing-ok: delta p99 backstop at twice the median ceiling
+    expect(pairedRatio).toBeLessThanOrEqual(pairedCeiling); // gstack-timing-ok: delta median compared with the planning query paired with each call
+    expect(p99Ratio).toBeLessThanOrEqual(p99Ceiling); // gstack-timing-ok: delta p99 backstop against the reference measured around the pass
   }, 300_000);
 });
 

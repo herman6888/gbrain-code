@@ -77,6 +77,7 @@ sources --mode
 config --items-out
 doctor --budget-tokens
 bootstrap --http
+integrity --manifest
 repos --scan-timeout
 book-mirror --from-index
 doctor --path
@@ -179,6 +180,7 @@ sync --dim
 relay --expired
 identity --apply
 recall --as-context
+engine --cached
 @think --source
 upgrade --slugs-file
 bootstrap --minimal
@@ -264,6 +266,7 @@ facts --yes
 maintain --trust
 mcp --help
 capture --timings
+engine --pull
 setup --input-type
 repos --before
 sources --code
@@ -607,6 +610,7 @@ access --limit
 doctor --channel
 relay --yes
 takes --help
+integrity --expected-state
 calibration --project
 profile --detail
 repos --expect-local
@@ -857,6 +861,7 @@ bootstrap --auto
 jobs --non-interactive
 anomalies --help
 projections --json
+integrity --self-transfer
 smoke-test --json
 hook --path
 pages --version
@@ -899,6 +904,7 @@ skills-loop --path
 migrate --to
 hook --porcelain
 capture --outcome
+engine --replace
 google --no-embedding
 works --ownership
 publish --fg
@@ -1204,7 +1210,6 @@ maintain --to
 sources --scopes
 doctor --tags
 recall --tool
-engine --create-reflog
 setup --deadline-ms
 extract --source
 doctor --allow-without-owner
@@ -1221,6 +1226,7 @@ jobs --priority
 feedback --help
 edge-proposals --to
 sync --continue
+engine --older-copy
 doctor --fix
 correct --help
 git --branch
@@ -1349,6 +1355,7 @@ frontmatter --name-only
 doctor --explain
 auth --disable
 relay --require-route
+files --keep-storage
 @compile-context --source
 doctor --strategy
 doctor --approval-out
@@ -1644,6 +1651,7 @@ onboard --federated-read
 setup --prefix
 book-mirror --wait
 repos --remote
+engine --is-ancestor
 import --admin-intent
 doctor --dbname
 repos --force-with-lease
@@ -1798,6 +1806,7 @@ watch --source
 retrieval-upgrade --priority
 quarantine --include-flagged
 edge-proposals --format
+engine --sources
 recall --federated-read
 protocol --multimodal
 jobs --brain
@@ -2309,6 +2318,7 @@ skillpack --fail-on-skipped
 agent --no-follow
 book-mirror --domain
 capture --slugs
+engine --expect-local
 eval --vectors
 init --confirm-quiesced
 doctor --budget-usd
@@ -2408,6 +2418,7 @@ config --accept-pending
 episodes --outcome
 recall --as
 doctor --what-if-threshold
+engine --push
 maintain --brain
 integrations --overwrite
 doctor --allowed-operations
@@ -2934,6 +2945,7 @@ lint --apply
 onboard --as
 @append --brain
 secrets --slug
+engine --expect-upstream
 init --admin-intent
 access --operations
 sources --set-upstream-to
@@ -2976,6 +2988,7 @@ loops --as-of
 init --lanes
 status --diff-filter
 projections --now
+engine --max-bytes
 lint --no-accept-pending
 git --no-recurse-submodules
 repair --dry-run
@@ -3090,6 +3103,7 @@ repos --from
 setup --non-interactive
 integrity --cost
 integrations --dry-run
+engine --list
 maintain --preview
 jobs --no-repair
 edge-proposals --expected-revision
@@ -3147,6 +3161,7 @@ episodes --apply
 doctor --cursor
 embeddings --probe
 works --wait
+engine --scopes
 capture --days
 doctor --slot
 repair-jsonb --dry-run
@@ -3468,6 +3483,7 @@ edge-proposals --advertise
 init --no-delegate
 frontmatter --exclude-standard
 waiting --help
+engine --columns
 skillpack-check --brain
 reinit-pglite --max-usd
 @forget --brain
@@ -3605,6 +3621,7 @@ skillpack-check --no-accept-pending
 book-mirror --add
 init --auto-additive
 jobs --override-disabled
+backup --to
 doctor --old-set
 compile-context --target
 init --base
@@ -3684,6 +3701,7 @@ recall --asof
 maintain --ignore-missing
 doctor --from-meetings
 reindex --room
+engine --idle-seconds
 doctor --operation
 services --scope
 init --section
@@ -3943,6 +3961,7 @@ takes --apply
 edge-proposals --id
 doctor --no-edit
 doctor --no-verify
+engine --member
 notability-eval --target-medium
 doctor --unsettle
 recall --model
@@ -4368,6 +4387,7 @@ household --team
 maintain --expect
 onboard --history-dir
 calibration --asof
+engine --short
 pages --purge
 maintain --facts
 google --reauth
@@ -5068,6 +5088,7 @@ connect --env
 capture --to
 access --read-shared
 doctor --aggressive
+integrity --path
 config --privacy-url
 household --window
 book-mirror --surface
@@ -5171,6 +5192,7 @@ household --scopes
 sources --all-new
 lint --source-id
 edge-proposals --from-index
+engine --git-path
 calibration --since
 doctor --once
 decide --call-site
@@ -5803,6 +5825,7 @@ maintain --send-guard
 recall --background
 status --reason
 auth --all-new
+engine --full
 upgrade --no-worker
 sync --retry-failed
 jobs --raw
@@ -6166,6 +6189,7 @@ doctor --services
 serve --yes
 jobs --refresh-operations
 doctor --dataset
+engine --at
 setup --stage
 setup --sources
 recall --experiment
@@ -6175,6 +6199,7 @@ people --json
 jobs --terms-url
 bootstrap --private
 sources --approved
+sources --is-shallow-repository
 jobs --view
 post-upgrade --instructions-only
 repos --personal
@@ -6297,6 +6322,7 @@ jobs --max-cost
 connectors --window-days
 doctor --qm
 init --provenance
+repos --is-shallow-repository
 features --force
 retrieval-upgrade --catch-up
 doctor --whole-class
@@ -6360,6 +6386,7 @@ onboard --expect
 auth --bound-source
 sources --error-unmatch
 embeddings --status
+integrity --expected-epoch
 diag --max-usd
 doctor --git-common-dir
 creds --passphrase-env
@@ -7199,6 +7226,7 @@ connect --oauth-client-secret
 code-def --force
 onboard --fuzzy
 upgrade --scope
+engine --format
 watch --min-confidence
 bootstrap --active
 reinit-pglite --local-postgres
@@ -7253,6 +7281,7 @@ eval --autocut
 capture --body
 files --timings
 claw-test --concurrency
+integrity --admin-intent
 recall --status
 init --explain
 relay --absolute-git-dir
@@ -7288,6 +7317,7 @@ status --interval
 skill-resolver --skills-dir
 edge-proposals --http
 sync --no-capture
+integrity --confirm-relocated-root
 repos --detect
 relay --config
 maintain --skills-dir
@@ -7535,6 +7565,7 @@ access --transcripts
 embed --all
 custody --write-files
 upgrade --all
+integrity --show-toplevel
 @append --source
 @code-def --source
 git --src-prefix
@@ -7898,6 +7929,7 @@ reindex-code --embedding-dimensions
 sync --stdin-paths
 apple-contacts --proxy
 doctor --untracked-files
+engine --install
 eval --include-holdout
 repos --delegated-slug-prefixes
 autopilot --migrate-only
@@ -8138,6 +8170,7 @@ maintain --repo
 repos --project
 integrity --dry-run
 claw-test --only
+engine --fork-point
 relay --tls-key
 auth --cleanup-dead-local-locks
 identity --attest-actor
@@ -8310,6 +8343,7 @@ capture --refresh-operations
 capture --where
 extract --id
 setup --surface
+integrity --verify
 access --client
 doctor --max-usd
 maintain --cwd
@@ -8360,6 +8394,7 @@ orphans --help
 doctor --confirm-quiesced
 identity --may-act-for
 decide --recommended
+engine --include-guardian
 wakeshift --max-cost
 maintain --replaces
 maintain --path
@@ -8555,6 +8590,7 @@ setup --only
 doctor --env-file
 serve --members
 salience --source
+engine --from
 maintain --rebase
 serve --federated-read
 bootstrap --unshallow
@@ -8822,7 +8858,6 @@ creds --content-root
 facts --dry-run
 embeddings --shm-mb
 book-mirror --patch
-engine --absolute-git-dir
 works --follow
 edge-proposals --json
 extract --timings

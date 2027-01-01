@@ -48,7 +48,7 @@ import { assertManagedFilesystemWrite } from './filesystem-guard.ts';
 import { beforeStagePath, fileContentBytes, fileContentHash, hashDescriptor, hashFile, isStreamedContent, LARGE_FILE_MIN_BYTES, stageBeforeCopy, stageStreamedContent, type StreamedFileContent } from './large-file.ts';
 import { declarePublication, publicationTransaction } from './publication-deadline.ts';
 import { PAGE_CHANGED_DURING_PREPARATION_MESSAGE, writeFailureDiagnostic } from './verb-errors.ts';
-import { assertMutationProtocol, assertSharedSkillPersistence, declareDurablePersistence, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
+import { assertMutationProtocol, assertSharedSkillPersistence, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
 import { assertBundleRecoveryBinding, bundleFileHash, prepareBundleRecovery, publishStagedBundleFile, stageBundleFile, type MutationFile } from './bundle-files.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
@@ -69,8 +69,8 @@ import { commitThroughDoor, doorCommitLanded, doorMarker, replayAfterDoorCommit,
 import { captureGitHeadPins } from './effect-git.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
-import { deleteSettledFiles, hideDerivedOfErased, settleOrderedRequest } from './kept-orders.ts';
-import type { DroppedFile } from './stored-files.ts';
+import { hideDerivedOfErased, settleOrderedRequest } from './kept-orders.ts';
+import { settleOwedFiles } from './stored-files.ts';
 import { assertFileBackedRetirementWorktree } from '../facts/fence-fact-append.ts';
 import { retireAliasUnderLivePage } from '../engine-sql/links-fence-targets.ts';
 import { refreshRelationshipsForPages } from '../link-relationships.ts';
@@ -167,6 +167,8 @@ export interface PublicationHooks {
    * write without this hook, awaits afterCommit before the publication returns.
    */
   projectionPending?(done: WriteRequest, afterCommit: () => Promise<void>): void;
+  /** #6841: a write whose file changed is given back only once the file is quiet, a committed change included (claimed-sync.ts). */
+  waitForQuiet?: boolean;
   /** #295631: the user's Git hook already refused this very write in its group of one; it is not asked twice about one save. */
   hookRefusal?: OperationError;
 }
@@ -455,12 +457,11 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
     return (await getWriteRequestById(engine, row.id))!;
   }
   await hideDerivedOfErased(engine, row, failure.code);
-  let files: DroppedFile[] = [];
   const done = await engine.transaction(async tx => {
-    files = await settleOrderedRequest(tx, row, failure.code);
+    await settleOrderedRequest(tx, row, failure.code);
     return completeWrite(tx, row, failureState(failure.code), {}, failure);
   });
-  await deleteSettledFiles(engine, row.source_id, files);
+  if (row.operation === 'delete_page') await settleOwedFiles(engine);
   return done;
 }
 
@@ -746,7 +747,6 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         { fix: ownerStatusFix(row.source_id) });
       // A page target's visibility is checked below, once its page is locked.
       await authorizeStoredRequest(tx, row, true, { pageVisibility: skill });
-      await lockCounters(tx, ['brain', principalKey(requestPrincipal(row)), ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])]);
       // A file publication stamps `publication_started` on the row lock it takes anyway; the stamp lives and dies
       // with this transaction either way (control.ts reads a rolled-back stamp as "never started").
       const [current] = await tx.executeRaw<WriteRequest>(recovery
@@ -851,6 +851,8 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         }
         pageTargets.sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
       }
+      // Every save waits for these rows, so they are locked once the page, its facts and its file are written (lock order: protocol.ts).
+      await lockCounters(tx, ['brain', principalKey(requestPrincipal(row)), ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])]);
       await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, prepared, { pushOnly: !!door, ...(pageTargets ? { pageTargets } : {}) }));
       if (prepared.afterEffects) await withCoordinatedWrite(tx, [row.source_id], () => prepared.afterEffects!(tx, outcome), publicationAttribution(row, prepared.trust));
       await hooks.boundary?.('before_commit', row);
@@ -911,7 +913,16 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
 export async function recoverPublication(engine: BrainEngine, id: string, hostId = hostIdFor(engine), alreadyLocked = false,
   terminalError?: PublicationFailure, capacityAlreadyHeld = false, hooks: PublicationHooks = {}): Promise<WriteRequest> {
   const request = await getWriteRequestById(engine, id);
-  return inStoredSlugScope(request ?? { operation: '', slug: '' }, () => recoverPublicationRow(engine, id, hostId, alreadyLocked, terminalError, capacityAlreadyHeld, hooks));
+  return inStoredSlugScope(request ?? { operation: '', slug: '' }, async () => {
+    const row = await recoverPublicationRow(engine, id, hostId, alreadyLocked, terminalError, capacityAlreadyHeld, hooks);
+    if (row.blocked_reason !== 'unexpected_file_bytes' || row.recovery?.version !== 1 || isTerminal(row)) return row;
+    // #6841: nobody has to choose here. A failure leaves the request blocked as it is, and the next pass tries again.
+    const { giveBackCutOffWrite } = await import('./recovery-resolve.ts');
+    return await giveBackCutOffWrite(engine, row, hostId, { alreadyLocked, capacityAlreadyHeld, waitForQuiet: hooks.waitForQuiet }).catch(error => {
+      console.error(`[gbrain] The interrupted save ${row.request_id} could not be given back yet: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }) ?? row;
+  });
 }
 async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: string, alreadyLocked: boolean,
   terminalError: PublicationFailure | undefined, capacityAlreadyHeld: boolean, hooks: PublicationHooks): Promise<WriteRequest> {
@@ -939,7 +950,7 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
     const adoptionPin = (request: WriteRequest) => stableJson([request.intent, request.state, request.execution_token]);
     const pinned = adoptionPin(row);
     row = await engine.transaction(async tx => {
-      await declareDurablePersistence(tx);
+      await declarePublication(tx);
       await tx.executeRaw('SELECT id FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE', [row!.worktree_id]);
       await lockCounters(tx, ['brain', principalKey(requestPrincipal(row!)), `worktree:${row!.worktree_id}`]);
       const [current] = await tx.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE', [id]);

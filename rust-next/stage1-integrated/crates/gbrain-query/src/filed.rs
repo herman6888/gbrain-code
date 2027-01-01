@@ -1,10 +1,11 @@
 //! The files of a copied brain. Each source gets a Git repository of its own in the copy's folder, and private pages wait beside it as they always do.
 //! A page that no file can hold as it is stays without one, and says why.
 
+use crate::copy::{Free, has_room};
 use gbrain_git::{Base, Bytes, File, FilesOf, New, Save, hash, is_plain};
 use gbrain_records::beside::AllWaiting;
 use gbrain_records::files::{Pages, Text};
-use gbrain_records::load::{COPIED_AT, copied_save, write_beside};
+use gbrain_records::load::{COPIED_AT, copied_deletion, copied_save, write_beside};
 use gbrain_records::reload::{Was, waiting_without};
 use gbrain_records::rows::{Body, Page, Saving};
 use gbrain_records::store::{Error, Result, Store};
@@ -26,6 +27,7 @@ const WAITING: &str = "copying";
 const CHANGING: &str = "changing.json";
 const BRANCH: &str = "main";
 const WHY: &str = "Copy the pages from another brain";
+const WHY_GONE: &str = "Delete the files of pages that were deleted in another brain";
 const PAGES_AT_ONCE: usize = 1000;
 
 pub(crate) fn git(e: gbrain_git::Error) -> Error {
@@ -129,6 +131,9 @@ pub struct Checkout {
     pub left: BTreeMap<String, String>,
     #[serde(default)]
     pub remote_had: Vec<String>,
+    /// Files that Git has and the other brain deleted, with their pages, without a commit. That's still to be done.
+    #[serde(default)]
+    pub gone: Vec<String>,
 }
 /// What a page and its file are to each other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,6 +279,26 @@ fn waiting(one: Staged, at: u64, commit: Option<&String>) -> Saving {
     it
 }
 
+/// The save that takes a file out of Git which the other brain deleted. Somebody who changed it there since keeps it.
+fn deleted(c: &Checkout, n: usize, at: u64) -> Saving {
+    let save = Save {
+        id: copied_deletion(&c.source, n),
+        files: vec![File {
+            path: c.gone[n].clone(),
+            bytes: None,
+            base: Base::Commit(c.commit.clone()),
+            from: None,
+        }],
+        who: itself(),
+        with: String::new(),
+        why: WHY_GONE.into(),
+        at,
+        settles: Vec::new(),
+        asked: String::new(),
+    };
+    Saving::new(&c.source, save)
+}
+
 fn now() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.map_or(0, |d| d.as_secs())
@@ -319,7 +344,7 @@ pub(crate) fn take_out(dir: &Path, all: &[Was]) -> Result<()> {
     Ok(())
 }
 /// The repositories that this copy made have only what their files say, and nothing that one said before.
-pub(crate) fn forget_others(dir: &Path) -> Result<()> {
+pub(crate) fn forget_others(free: Free<'_>, dir: &Path) -> Result<()> {
     let there = match std::fs::read_dir(dir.join(FILES)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         there => there?,
@@ -327,6 +352,8 @@ pub(crate) fn forget_others(dir: &Path) -> Result<()> {
     for source in there {
         let source = source?.file_name();
         if let Some((repo, _)) = made(dir, &source.to_string_lossy())? {
+            // Git writes them all once more before it deletes the old ones.
+            has_room(free, dir, repo.taken().map_err(git)?)?;
             repo.forget_others().map_err(git)?;
         }
     }
@@ -336,6 +363,7 @@ pub(crate) fn forget_others(dir: &Path) -> Result<()> {
 /// After all rows are in: makes the repositories and all that is beside them, from the start if it was stopped. `again`: the copy was whole before, and
 /// these pages were taken out of it since. Gives where the files are.
 pub(crate) fn finish(
+    free: Free<'_>,
     dir: &Path,
     store: &Store,
     checkouts: &[Checkout],
@@ -346,7 +374,9 @@ pub(crate) fn finish(
     let (mut waiting_already, mut after) = (AllWaiting::new(), COPIED_AT);
     let mut changes = BTreeSet::new();
     if let Some(gone) = again {
-        waiting_already = waiting_without(dir, gone)?;
+        let deletions;
+        (waiting_already, deletions) = waiting_without(dir, gone)?;
+        store.write(Durability::None, |w| w.forget_saves(&deletions))?;
         after = store.snapshot()?.applied;
         changes = changing(dir)?;
         for source in staged_sources(dir)? {
@@ -354,6 +384,18 @@ pub(crate) fn finish(
         }
         crate::copy::keep(dir, CHANGING, &serde_json::to_vec(&changes)?)?;
     }
+    if again.is_none() {
+        // Of a copy that was stopped while it made them. If this fails, whoever makes them says so.
+        std::fs::remove_dir_all(dir.join(FILES)).ok();
+    }
+    let kept: BTreeSet<_> = checkouts.iter().map(|c| c.source.as_str()).collect();
+    let mut comes = 0;
+    each_staged(dir, |one| {
+        let (now, later) = takes(&one, kept.contains(&*one.source));
+        comes += now + later;
+        Ok(())
+    })?;
+    has_room(free, dir, comes)?;
     let (mut repos, mut same) = (BTreeMap::new(), Vec::new());
     let mut had = BTreeMap::new();
     for c in checkouts {
@@ -400,9 +442,11 @@ pub(crate) fn finish(
             if some.is_empty() {
                 break;
             }
+            has_room(free, dir, comes)?;
             let mut said = Vec::new();
             for line in some {
                 let one: Staged = serde_json::from_str(&line?)?;
+                comes -= takes(&one, kept.contains(&*one.source)).0;
                 let read = gbrain_pages::Files.read(&one.source, &one.path, one.text.as_bytes());
                 let Some(text) = read.map_err(Error::Refused)? else {
                     return Err(Error::Storage(format!("{} is no page any more", one.path)));
@@ -458,6 +502,9 @@ pub(crate) fn finish(
         });
         commits.push((c.source.clone(), c.commit.clone()));
     }
+    for c in checkouts {
+        kept_out.extend((0..c.gone.len()).map(|n| deleted(c, n, at)));
+    }
     gbrain_git::to_disk();
     store.write(Durability::Immediate, |w| {
         let mut all = counts.iter();
@@ -466,6 +513,24 @@ pub(crate) fn finish(
     })?;
     write_beside(store, dir, at, after, waiting_already, kept_out)?;
     Ok(places)
+}
+/// What a page's file takes when it's put in its place: at once, and once all of them are. `kept`: its source has its own repository.
+fn takes(one: &Staged, kept: bool) -> (u64, u64) {
+    let text = one.text.len() as u64;
+    match one.how {
+        // Git's copy, and the file in the folder, which gets whole blocks.
+        How::InGit if !kept => (text / 2, text.next_multiple_of(4096)),
+        How::InGit | How::File => (0, 0),
+        How::Beside | How::Page => (0, text * 3 / 2),
+    }
+}
+fn each_staged(dir: &Path, mut see: impl FnMut(Staged) -> Result<()>) -> Result<()> {
+    for (_, at) in staged_in(dir)? {
+        for line in BufReader::new(std::fs::File::open(at)?).lines() {
+            see(serde_json::from_str(&line?)?)?;
+        }
+    }
+    Ok(())
 }
 /// Whose pages have files that wait for their repository.
 fn staged_sources(dir: &Path) -> Result<BTreeSet<String>> {
@@ -569,7 +634,8 @@ impl<'a> There<'a> {
         let mut beside = BTreeMap::new();
         brain.engine().look(|all| {
             for (n, w) in all.iter() {
-                for f in &w.saving.save.files {
+                // One that takes a file out of Git is of no page.
+                for f in w.saving.save.files.iter().filter(|f| f.bytes.is_some()) {
                     beside.insert((w.saving.source.clone(), f.path.clone()), *n);
                 }
             }

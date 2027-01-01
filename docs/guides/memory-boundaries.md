@@ -836,7 +836,7 @@ tombstones, and `gbrain forget --purge --status --request-id <id>` also accepts
 a page-purge request id. An edited file imports normally. The page of an email
 thread, event, contact, meeting or GitHub item stays gone also when the item
 changes or is renamed at its source; `gbrain pages unpurge <slug>` lets it back
-in. Its response carries
+in. A page of your own that names the same contact stays as it is. Its response carries
 the same store-by-store `receipt` as a fact purge, naming other pages whose
 prose still states one of the purged page's facts. A write refused because it
 carries purged content, or accepted as a no-op after its purged rows were
@@ -865,7 +865,7 @@ restore names that file. Delete it before you connect the folder.
 | 19 | `last_commit_not_updated` | the text is still in the last commit (`last_commit`) or staged for the next one (`staged`). Run the printed Git command: it takes out only the purged files and leaves your other changes alone. GBrain commits page files itself only where Git durability is on |
 | 19 | `page_file_present` | a file is still at the page's path; delete it if it is the purged page's. Or a file of another page that was edited by hand still has a fact made from the purged one (`held_files`); take it out by hand |
 | 19 | `page_folder_not_checked` | Git is missing or could not read the folder (`not_checked` says why), so look there yourself |
-| 19 | `attached_file_present` | a file attached to the page is still in the file storage; delete it there with the printed `gbrain files remove` command if no other page uses it. GBrain does not look again, so it stays listed |
+| 19 | `attached_file_present` | a file attached to the page is still in the file storage; delete it there with the printed `gbrain files remove` command if no other page uses it. The next purge on this brain tries again too, and then it is no longer listed |
 | 19 | `stored_file_kept` | GBrain kept a stored file that may be the only copy (`kept_files`); see [which files stay](#purge-stored-files) |
 
 `--status --continue` never deletes a page or an attached file, and with
@@ -884,7 +884,17 @@ this rule existed. The answer names each file it kept in the storage
 `gbrain files remove <storage-path>`. That command refuses a file that a page or
 a kept copy of a deleted page still has, and asks first. Files that lie in the
 notes folder itself are named under `purge.folder_files`; delete them there.
-`gbrain pages kept erase` follows the same rule.
+`gbrain pages kept erase`, `gbrain pages purge-deleted`, `gbrain maintain --purge`
+and a submitted `purge` job follow the same rule, and so do `gbrain sources remove`
+and `gbrain sources purge`. A purge of many pages and the removal of a source name
+the files they kept, or could not delete, in the terminal (standard error), and the
+next purge tries the undeleted ones again. `gbrain sources remove <id> --keep-storage`
+leaves every stored file and names it.
+Before GBrain deletes a file, it checks that no page and no kept copy names it, and
+that the storage still holds exactly the bytes that were attached. So a file that
+was uploaded again meanwhile, or that lies in another storage than the one it was
+attached to, stays. Two brains that share one bucket can't see each
+other's pages: give each its own bucket.
 `gbrain doctor` names files moved to the storage that are no longer there
 (`stored_file_pointers`).
 

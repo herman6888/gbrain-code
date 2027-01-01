@@ -15,9 +15,11 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { DEFAULT_PRIVATE_PATTERNS, loadPatterns } from '../src/core/skillpack/harvest-lint.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
+import { redactAgain } from '../src/core/transcripts/known-secrets.ts';
 import { addScanOnlyTurn, LOGIN_RULE, redactSession, setScanOnlyTurns } from '../src/core/transcripts/render.ts';
-import { keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
+import { asBefore, hasLostLogin, keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
 import type { ParsedSession } from '../src/core/transcripts/types.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { conversation, openTranscriptEngine, staticReader, type Turn } from './helpers/transcript-archive.ts';
@@ -931,6 +933,196 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
       }
     }, 120_000);
 
+    describe('a chat of an earlier release that was whole at its first save after the update', () => {
+      const WHOLE: Turn[] = [...NAMED, ['assistant', day(9, 0), 'Mail bob@widget-co.example and p@ss.co today.'], ['user', day(9, 1), 'Can somebody reset the password of alice@acme-example.test?']];
+      const from = (date: number, to: number, said: Turn[]) => local(() => runTranscriptArchive(engine, {
+        mode: 'backfill', from: `2026-12-${String(date).padStart(2, '0')}`, to: `2026-12-${to}`, now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+        readers: [staticReader('codex', [conversation('codex', 'thread-said-again', said)])],
+      }));
+      const later: Turn[] = [['user', day(10, 0), 'Tell carol@widget-co.example and p@ss.co too.']];
+      const row = async () => (await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'"))[0]!.value;
+      const right = async () => {
+        const text = (await pages()).join('\n');
+        expect(text).not.toContain('p@ss.co');
+        once(text, 'Mail bob@widget-co.example and <REDACTED:user-pattern> today.', 'Tell carol@widget-co.example and <REDACTED:user-pattern> too.');
+      };
+
+      test('shows and hides by its record alone, whatever it loses after that', async () => {
+        await byRelease(9, WHOLE);
+        await from(10, 10, [...WHOLE, ...later]);
+        for (let run = 0; run < 2; run++) {
+          await from(8, 10, [...WHOLE.slice(1), ...later]);
+          await right();
+        }
+        expect(await row()).not.toContain('p@ss.co');
+      }, 120_000);
+
+      test('also when the page that named the login is gone', async () => {
+        await byRelease(9, WHOLE);
+        await from(10, 10, [...WHOLE, ...later]);
+        await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations' AND slug LIKE '%2026-12-08%'");
+        await from(9, 10, [...WHOLE.slice(2), ...later]);
+        await right();
+      }, 120_000);
+
+      test('keeps the login hidden when an earlier version saved it in between', async () => {
+        await byRelease(9, WHOLE);
+        await from(10, 10, [...WHOLE, ...later]);
+        for (const lost of ["value::jsonb - 'complete'", "value::jsonb - 'complete' - 'logins'"]) {
+          await engine.executeRaw(`UPDATE config SET value = (${lost})::text WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'`);
+          await from(8, 10, [...WHOLE.slice(1), ...later]);
+          expect((await pages()).join('\n')).not.toContain('p@ss.co');
+        }
+      }, 120_000);
+
+      test('an import', async () => {
+        const turns: Turn[] = [['user', at(0), NAMED[0]![2]], ['assistant', at(1), 'Mail bob@widget-co.example and p@ss.co today.'], ['user', at(2), 'Thanks.']];
+        const more: Turn = ['user', at(3), 'Tell carol@widget-co.example and p@ss.co too.'];
+        masked();
+        await ingest(turns);
+        unmasked();
+        await placesOnly();
+        await ingest([...turns, more]);
+        for (const left of [turns.slice(1), turns.slice(2)]) {
+          await ingest([...left, more, ['assistant', at(4 + left.length), 'Dan is dan@acme-example.test.']]);
+          const text = await says('default', ['Mail bob@widget-co.example and <REDACTED:user-pattern> today.', 'Tell carol@widget-co.example and <REDACTED:user-pattern> too.', 'Dan is dan@acme-example.test.']);
+          expect(text).not.toContain('p@ss.co');
+        }
+      }, 120_000);
+    });
+
+    describe('a chat of an earlier release that lost the message naming the login', () => {
+      const SAID: Turn[] = [['user', day(9, 0), 'Connect with smtp://sam:p@ss.co:587'], ['assistant', day(9, 1), 'Mail bob@widget-co.example and p@ss.co today.']];
+      const LATER: Turn[] = [['user', day(10, 0), 'Good morning.']];
+      const run = (from: number, to: number, said: Turn[], left: Turn[] = []) => {
+        const chat = conversation('codex', 'thread-said-again', said);
+        const filteredMessageIds = conversation('codex', 'thread-said-again', left).session.messages.map(archiveMessageId);
+        return local(() => runTranscriptArchive(engine, {
+          mode: 'backfill', from: `2026-12-${String(from).padStart(2, '0')}`, to: `2026-12-${to}`, now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+          readers: [staticReader('codex', [{ ...chat, session: { ...chat.session, ...(left.length ? { filteredMessageIds } : {}) } }])],
+        }));
+      };
+      const ledger = (change: string) => engine.executeRaw(`UPDATE config SET value = (${change})::text WHERE key LIKE 'transcripts.archive.ledger.conversations.codex.%2026-12-09'`);
+      const hidden = async () => {
+        await run(10, 10, [SAID[1]!, ...LATER]);
+        for (const more of [[], [['user', day(9, 2), 'Thanks.']]] as Turn[][]) {
+          await ledger(`value::jsonb || '{"redaction":"earlier"}'::jsonb`);
+          await run(9, 10, [SAID[1]!, ...more, ...LATER]);
+        }
+        const text = (await pages()).join('\n');
+        expect(text).toContain('Good morning.');
+        expect(text).not.toContain('p@ss.co');
+      };
+
+      test('does not count as whole in a brain built again from its pages', async () => {
+        await byRelease(9, SAID);
+        await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+        await hidden();
+      }, 120_000);
+
+      test('does not count as whole when its row names fewer messages than the page has', async () => {
+        await byRelease(9, SAID);
+        await ledger("jsonb_set(value::jsonb - 'reread', '{ids}', (value::jsonb->'ids') - 0)");
+        await hidden();
+      }, 120_000);
+
+      test('does not count as whole when no write of its row is known to have gone through', async () => {
+        await byRelease(9, SAID);
+        await ledger(`jsonb_set(value::jsonb || '{"hash":"unknown","messages":1,"reread":true}'::jsonb, '{ids}', (value::jsonb->'ids') - 0)`);
+        await hidden();
+      }, 120_000);
+
+      test('does not count as whole when only the note of the message is left', async () => {
+        await run(9, 10, [SAID[0]!]);
+        await placesOnly();
+        await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations'");
+        await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.conversations.%'");
+        await run(9, 10, [SAID[1]!, ...LATER]);
+        const text = (await pages()).join('\n');
+        once(text, 'Good morning.', 'Mail bob@widget-co.example and <REDACTED:user-pattern> today.');
+      }, 120_000);
+
+      test('does not count as whole when a noted message has grown', async () => {
+        await run(9, 10, [['user', day(9, 0), 'pw:'], ['user', day(9, 1), '(p@ss.co']]);
+        await placesOnly();
+        await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations'");
+        await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.conversations.%'");
+        await run(9, 10, [['user', day(9, 1), '(p@ss.co)'], ['assistant', day(9, 2), 'Mail bob@widget-co.example and p@ss.co today.']]);
+        const text = (await pages()).join('\n');
+        expect(text).not.toContain('p@ss.co');
+        expect(text).toContain('Mail bob@widget-co.example and');
+      }, 120_000);
+
+      for (const [name, noted, now] of [
+        ['said again later', [['user', day(9, 0), 'pw:'], ['user', day(9, 1), 'p@ss.co']], day(9, 5)],
+        ['left once of two times', [['user', day(9, 0), 'pw:'], ['user', day(9, 1), 'p@ss.co'], ['user', day(9, 2), 'p@ss.co']], day(9, 1)],
+      ] as Array<[string, Turn[], string]>) test(`does not count as whole when the word alone is ${name}`, async () => {
+        await run(9, 10, noted);
+        await placesOnly();
+        await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations'");
+        await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.conversations.%'");
+        await run(9, 10, [['user', now, 'p@ss.co'], ['assistant', day(9, 6), 'Hello.']]);
+        await run(9, 10, [['assistant', day(9, 6), 'Hello.'], ['assistant', day(9, 7), 'Mail bob@widget-co.example and p@ss.co today.']]);
+        const text = (await pages()).join('\n');
+        expect(text).toContain('Mail bob@widget-co.example and');
+        expect(text).not.toContain('p@ss.co');
+      }, 120_000);
+
+      test('does not count as whole when the word alone was noted without a time and has one now', async () => {
+        const again = async (...said: Turn[]) => (await redactAgain(engine, { lane: 'import', sourceId: 'conversations', harness: 'codex', id: 'undated' },
+          { meta: { harness: 'codex', sessionId: 'undated' }, messages: said.map(([role, timestamp, text]) => ({ role, timestamp, text })) }, redactSession, { write: true, whole: async () => true })).redacted.session.messages.map(m => m.text);
+        await again(['user', '', 'pw:'], ['user', '', 'p@ss.co']);
+        await placesOnly();
+        expect(await again(['user', day(9, 5), 'p@ss.co'], ['assistant', day(9, 6), 'Hello.'])).toEqual(['<REDACTED:user-pattern>', 'Hello.']);
+        expect(await again(['assistant', day(9, 7), 'Mail bob@widget-co.example and p@ss.co today.'])).toEqual(['Mail bob@widget-co.example and <REDACTED:user-pattern> today.']);
+      }, 120_000);
+
+      test('does not count as whole when the message is one that is left out now', async () => {
+        await byRelease(9, SAID);
+        await run(10, 10, [SAID[1]!, ...LATER], [SAID[0]!]);
+        await hidden();
+      }, 120_000);
+    });
+
+    test('when somebody took the message that named it off its page', async () => {
+      await byRelease(9, [...NAMED, ...again(9)]);
+      await savedAs("replace(compiled_truth, 'Connect with smtp://sam:<REDACTED:user-pattern>:587', '')");
+      await engine.executeRaw("UPDATE pages SET compiled_truth = regexp_replace(compiled_truth, '[*][*]User[*][*] [^\\n]*: \\n+', '') WHERE source_id = 'conversations' AND slug LIKE '%2026-12-08%'");
+      await save(9, again(9));
+      expect((await pages()).join('\n')).not.toContain('p@ss.co');
+    }, 120_000);
+
+    test('when its day was held and never got a page', async () => {
+      await byRelease(9, [...NAMED, ...again(9)]);
+      await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations' AND slug LIKE '%2026-12-08%'");
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+      await engine.executeRaw(`UPDATE config SET value = ((value::jsonb - 'ids' - 'hash' - 'slug' - 'messages' - 'parts') || '{"held":{"code":"archive_redaction_failed","message":"held"}}'::jsonb)::text WHERE key LIKE 'transcripts.archive.ledger.conversations.codex.%2026-12-08'`);
+      await save(9, again(9));
+      expect((await pages()).join('\n')).not.toContain('p@ss.co');
+    }, 120_000);
+
+    test('when the page that named it is gone and the last message, which says it again, grew', async () => {
+      const [first, last] = [['user', day(9, 4), 'Good morning.'], ['assistant', day(9, 5), 'I tried p@ss.co and it worked for the first two']] as [Turn, Turn];
+      await byRelease(9, [...NAMED, first, last]);
+      await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations' AND slug LIKE '%2026-12-08%'");
+      await save(9, [first, [last[0], last[1], `${last[2]} servers, and for the third.`]]);
+      const text = (await pages()).join('\n');
+      once(text, 'I tried <REDACTED:user-pattern> and it worked for the first two servers, and for the third.');
+      expect(text).not.toContain('p@ss.co');
+    }, 120_000);
+
+    test('in a brain built again from its pages, that a version saved which did not note it', async () => {
+      const said = again(9);
+      await byRelease(9, [...NAMED, ...said]);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+      await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations' AND slug LIKE '%2026-12-08%'");
+      await save(9, said);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+      await engine.executeRaw(`UPDATE config SET value = jsonb_set(value::jsonb || '{"redaction":"earlier"}'::jsonb, '{ids}', '["only-on-page"]'::jsonb || ((value::jsonb->'ids') - 'no-ledger' - 'only-on-page'))::text WHERE key LIKE 'transcripts.archive.ledger.conversations.codex.%2026-12-09'`);
+      await save(9, said);
+      expect((await pages()).join('\n')).not.toContain('p@ss.co');
+    }, 120_000);
+
     test('in an imported chat every address stays when it lost a question about a password', async () => {
       masked();
       await ingest([['user', at(0), ORDINARY[1]!], ['assistant', at(1), 'Noted.']]);
@@ -1063,4 +1255,16 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     expect(text).not.toContain('<REDACTED:user-pattern>');
     for (const i of [0, 2999, 5999]) expect(count(text, `Line ${i}: ask bob@widget-co.example about lot ${i}.`)).toBe(1);
   }, 180_000);
+});
+
+test('a last saved message that is only a mark hides no address of another message', () => {
+  const timestamp = '2026-12-09T10:00:00.000Z', text = 'bob@widget-co.example will send the invoice to carol@widget-co.example.';
+  const { session } = asBefore({ session: { meta: {}, messages: [{ role: 'assistant', timestamp, text }] } } as never, [{ label: 'user', timestamp, text: '<REDACTED:user-pattern>' }] as never, { dated: true });
+  expect(session.messages[0]!.text).toBe(text);
+});
+
+test('a last saved message that is only a mark is not the start of another message', () => {
+  const timestamp = '2026-12-09T10:00:00.000Z', said = (text: string) => ({ role: 'user' as const, timestamp, text });
+  const saved = [{ label: 'User', timestamp, text: 'pw:' }, { label: 'User', timestamp, text: '<REDACTED:user-pattern>' }];
+  expect(hasLostLogin(saved as never, [said('pw:'), said('bob@widget-co.example is my email, and p@ss.co too.')] as never, true, () => false)).toBe(true);
 });

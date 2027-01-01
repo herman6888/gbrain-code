@@ -14,11 +14,14 @@ import { LATEST_VERSION } from '../migrate.ts';
 import { backupDumpFailed, sweepStaleRuntimeArtefacts } from './runtime-artefacts.ts';
 import { AgentInstallError, checkedManagedPaths, checkedRoot, confinedPath, privateWrite, readFileConfigState, readInstallReceipt, syncDirectory, type AgentInstallReceipt, sha256 } from '../agent-install/state.ts';
 import { rustEngineRetired, rustEngineRetiredHere } from '../retired-rust-engine.ts';
+import { opError } from '../ops/contract.ts';
+import { isRustNext } from '../rust-next/kind.ts';
 import { extractPgliteDump, hashFile, isBackupArchiveFile, readBackupArchive, readBackupManifest, writeBackupArchive, type ArchiveManifest } from './archive.ts';
 import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, savesCancelledByRestore, type RestoreQuarantine } from './quarantine.ts';
 import { withoutActingSettings } from './acting-settings.ts';
 import { leaveOutActingFiles } from './restored-files.ts';
 import { checkedSchemaPacks, collectSchemaPacks, restoreSchemaPacks, secretStoreLeftOut, type ArchivedSchemaPack } from './beside-the-database.ts';
+import { bringOverOldFolder } from '../storage/default-folder.ts';
 import { checkedSourceNames, collectOutsideFiles, giveBackNames, publishWithOutside, recordRestoredSources, restoredSourceLines, type ArchivedSource, type SourceFileOptions } from './source-files.ts';
 import { hasUnfinishedRecovery, holdsSharedSkillAuthority, quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
@@ -194,6 +197,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
   if (!existsSync(dirname(output))) throw new AgentInstallError('output_parent_missing', 'Create a private backup destination directory first.');
   const state = readFileConfigState(join(root, '.gbrain', 'config.json'));
   if (state.kind === 'present' && state.config.engine === 'rust') throw rustEngineRetired();
+  if (state.kind === 'present' && isRustNext(state.config)) throw opError('config_error', 'gbrain backup create is for PGLite brains, and this one is on the opt-in Rust engine. Nothing was written.', 'Run `gbrain engine backup`. It writes to a folder of backups; `--to <folder>` names one.', { reason: 'pglite_required' });
   if (state.kind !== 'present' || state.config.engine !== 'pglite' || state.config.remote_mcp || state.config.database_url) {
     if (state.kind === 'present' && !state.config.remote_mcp && (state.config.engine === 'postgres' || state.config.database_url)) throw postgresBackupRefusal();
     throw new AgentInstallError('pglite_required', 'Full local snapshots require an existing file-configured PGLite brain.');
@@ -238,7 +242,10 @@ export async function createPgliteBackup(options: { output: string; root?: strin
       throw new AgentInstallError('writers_active', 'Managed files or configuration changed during backup. Pause writers and retry.');
     }
     const kept = await countKeptPages(engine);
+    const storage = state.config.storage as { backend?: string; localPath?: string } | undefined;
+    const notCopied = options.skipSources !== 'all' && storage?.backend === 'local' && !storage.localPath ? await bringOverOldFolder() : [];
     const outside = collectOutsideFiles({ root, work, sources, managedPaths, config: state.config, syncRepoPath: await engine.getConfig('sync.repo_path'), used: [{ path: 'database.tar', size: dump.size }, ...inventoryBefore], skip: options.skipSources, onSize: options.onSize });
+    outside.omitted.push(...notCopied.map(file => `Local attachment storage: ${file} (this file of the old folder in /tmp is not in this backup).`));
     const schemaPacks = collectSchemaPacks(join(root, '.gbrain')), secretStore = await secretStoreLeftOut(engine, join(root, '.gbrain'));
     const savedKeys = savedKeysIn(root); // one read of a file that is only ever replaced whole
     const manifest = await publishWithOutside(outside, work, state.config, async outside => {

@@ -4,6 +4,7 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprot
 import type { BrainEngine } from '../core/engine.ts';
 import { OperationError, opError, type OperationMeta } from '../core/ops/contract.ts';
 import { transientDatabaseFailure } from '../core/persistence/transient-retry.ts';
+import { isDbAccessFailure } from '../core/pg-access-classify.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { isCallable, publishGatesFromDisabled } from '../core/ops/callable.ts';
 import { VERSION } from '../version.ts';
@@ -108,6 +109,10 @@ export async function resolveMcpStdioSourceScope(
   localFederatedSourceIds?: string[];
   explicitReadBinding?: import('../core/ops/contract.ts').ExplicitReadBinding;
   tier: import('../core/source-resolver.ts').SourceTier;
+  /** #13838: the lost connection that kept the source from being read; `sourceId` is then no answer, only a stand-in. */
+  unread?: unknown;
+  /** #13509: a setting names a source that is gone. The caller refuses what needs a source, as the CLI does. */
+  refusal?: import('../core/source-resolver.ts').SourceTargetError;
 }> {
   // Degraded mode (db-availability 4c): short-circuit WITHOUT touching the
   // engine. This site runs before EVERY dispatch and its catch below
@@ -142,7 +147,9 @@ export async function resolveMcpStdioSourceScope(
       ...(binding ? { explicitReadBinding: binding } : {}),
       tier: resolved.tier,
     };
-  } catch {
+  } catch (error) {
+    const { SourceTargetError } = await import('../core/source-resolver.ts');
+    if (error instanceof SourceTargetError && error.pinned) return { sourceId: 'default', tier: 'seed_default', refusal: error };
     // Resolution failure. Report the tier truthfully so --source-guard makes
     // the safe call. A MALFORMED GBRAIN_SOURCE can never be a real binding —
     // launder it through as tier 'env' and the guard would pass the write,
@@ -156,7 +163,7 @@ export async function resolveMcpStdioSourceScope(
     const env = process.env.GBRAIN_SOURCE;
     return env && isValidSourceId(env)
       ? { sourceId: env, tier: 'env' }
-      : { sourceId: 'default', tier: 'seed_default' };
+      : { sourceId: 'default', tier: 'seed_default', ...(transientDatabaseFailure(error) || isDbAccessFailure(error) ? { unread: error } : {}) };
   }
 }
 
@@ -497,7 +504,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
         if (verified.remote) scopes = verified.grant.scopes;
       } catch {}
     }
-    return { transport: 'stdio', scopes, surface: session.surface, surface_source: session.source, access: session.readOnly ? 'read-only' : 'full', source_id: scope.sourceId, ...(session.enabledPacks.size > 0 ? { enabled_packs: [...session.enabledPacks] } : {}),
+    return { transport: 'stdio', scopes, surface: session.surface, surface_source: session.source, access: session.readOnly ? 'read-only' : 'full', source_id: scope.refusal ? null : scope.sourceId, ...(scope.refusal ? { source_problem: scope.refusal.message } : {}), ...(session.enabledPacks.size > 0 ? { enabled_packs: [...session.enabledPacks] } : {}),
       available_operations: available,
       administration: mcpAdministrationGuidance(),
       shared_skills: { protocol_version: 2, catalog: available.includes('list_skills') && available.includes('get_skill'),
@@ -546,7 +553,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // shape and cast through `any` (the SDK accepts it via the ServerResult union).
   server.setRequestHandler(CallToolRequestSchema, async (request: any): Promise<any> => trackStdioRpc(() => withRequestConfigSnapshot(engine, async () => {
     const { name, arguments: params } = request.params;
-    const [{ dispatchToolCall, dispatchRenderContext, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn }, { getBrainHotMemoryMeta }] = await gate.awaitCall();
+    const [{ dispatchToolCall, errorResult, dispatchRenderContext, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn }, { getBrainHotMemoryMeta }] = await gate.awaitCall();
     // F4: status-only mode answers gbrain_status and refuses the rest until
     // a tool call's re-probe finds the brain openable (then dispatch normally).
     if (statusMode) {
@@ -559,6 +566,8 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     // non-explicit fallback tiers. Non-explicit tiers may widen to federated
     // local reads; explicit/env/dotfile scopes stay scalar.
     const sourceScope = await resolveMcpStdioSourceScope(engine, hookSessionCwd(), { warmConfig: OPERATION_MANIFEST.find(o => o.name === name)?.mutating === false });
+    // #13838: a call that can't tell its source because the database is gone answers with that, and never runs against 'default'.
+    if (sourceScope.unread) return errorResult(sourceScope.unread, { remote: true, transport: 'stdio', surface: session.surface, allowedOps: session.allowedOps }, { op: name });
     // v0.28: stdio MCP has no per-token auth (local pipe). Default the
     // takes-holder allow-list to ['world'] so agent-facing callers don't
     // see private hunches via takes_list / takes_search / query. Operators
@@ -575,7 +584,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     // NOT on raw GBRAIN_SOURCE presence — so dotfile / local_path /
     // brain_default pins never false-positive. No `--source` flag exists on
     // this transport, so warn instead of refusing the agent's write.
-    await defaultWriteAdvisory(
+    if (!sourceScope.refusal) await defaultWriteAdvisory(
       sourceScope.tier,
       OPERATION_MANIFEST.find(o => o.name === name)?.mutating === true,
     );
@@ -589,7 +598,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       takesHoldersAllowList: ['world'],
       ...(sessionId ? { sessionId } : {}), ...(hotMemoryOffIn(request.params) ? { hotMemoryOff: true } : {}), ...(hotMemoryOnIn(request.params) ? { hotMemoryOn: true } : {}), ...(includeMetaIn(request.params) !== undefined ? { includeMeta: includeMetaIn(request.params) } : {}), onBehalfOf: { requestMeta: request.params?._meta }, room: { requestMeta: request.params?._meta }, guest: { requestMeta: request.params?._meta },
       mcpCaller: { client: server?.getClientVersion()?.name, meta: request.params?._meta },
-      sourceId: sourceScope.sourceId,
+      sourceId: sourceScope.sourceId, ...(sourceScope.refusal ? { sourceRefusal: sourceScope.refusal } : {}),
       ...(sourceScope.localFederatedSourceIds
         ? { localFederatedSourceIds: sourceScope.localFederatedSourceIds }
         : {}),

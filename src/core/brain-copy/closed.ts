@@ -7,6 +7,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { gbrainApplicationName } from '../db.ts';
 import { opError } from '../ops/contract.ts';
+import { CONTENTION_CODES, runPersistenceEffects } from '../persistence/effects.ts';
 import { drainForGraduation } from '../persistence/graduation-drain.ts';
 import { hostIdFor } from '../persistence/identity.ts';
 import { FATES } from './tables.ts';
@@ -94,6 +95,21 @@ export async function openAgain(engine: BrainEngine): Promise<void> {
 
 const activeJobs = (engine: BrainEngine) => engine.executeRaw<{ id: number; name: string }>("SELECT id, name FROM minion_jobs WHERE status = 'active' AND lock_until > now() ORDER BY id LIMIT 20");
 
+/** Where this brain commits what it saves, it does so a little later, and the other brain needs the files committed. It pushes them itself, once it knows that
+ * nobody took anything out of the remote. What Git refuses is named when the files are looked at. */
+async function commitWhatIsOwed(engine: BrainEngine, config: GBrainConfig): Promise<void> {
+  const signal = AbortSignal.timeout(WAIT_FOR_SAVES_MS);
+  while (!signal.aborted) {
+    if (await runPersistenceEffects(engine, config, { hostId: hostIdFor(engine), checkoutOnly: true, commitOnly: true, limit: 20, signal })) continue;
+    // Another process may be at it, or in the way for a moment.
+    if (!(await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE kind = 'git' AND state IN ('queued', 'running') AND (error_code IS NULL OR error_code = ANY($1::text[])) LIMIT 1", [CONTENTION_CODES])).length) return;
+    await new Promise(r => setTimeout(r, 250));
+  }
+}
+
+/** Finishes what a way back that was killed had still to save, so that this one sees what is there. What can't be finished is named when a save meets it. */
+export const finishSaves = (engine: BrainEngine, config: GBrainConfig) => drainForGraduation(engine, { timeoutMs: WAIT_FOR_SAVES_MS, hostId: hostIdFor(engine), config });
+
 /** Takes no new saves, finishes those that were accepted, then closes every table the move brings over. If that fails, the brain is open again. */
 export async function closeForMove(engine: BrainEngine, to: string, config: GBrainConfig, waitMs = WAIT_FOR_JOBS_MS): Promise<Closed> {
   const deadline = Date.now() + waitMs;
@@ -110,10 +126,11 @@ export async function closeForMove(engine: BrainEngine, to: string, config: GBra
     await tx.executeRaw(`CREATE OR REPLACE TRIGGER gbrain_closed BEFORE INSERT ON ${schema}.persistence_requests FOR EACH STATEMENT EXECUTE FUNCTION ${schema}.gbrain_closed()`);
   });
   try {
-    const { blockers } = await drainForGraduation(engine, { timeoutMs: WAIT_FOR_SAVES_MS, hostId: hostIdFor(engine), config });
+    const { blockers } = await finishSaves(engine, config);
     if (blockers.length) {
       throw opError('config_error', `Saves that this brain accepted aren't finished, so it can't be closed:\n${blockers.map(b => `  - ${b.detail}`).join('\n')}`, `${blockers.flatMap(b => (b.argv ? [b.argv.join(' ')] : [])).slice(0, 3).join('; ') || 'Wait a minute'}. Then run the command again. The brain is open as before.`);
     }
+    await commitWhatIsOwed(engine, config);
     await withLocks(engine, async tx => {
       const there = new Set((await tx.executeRaw<{ name: string }>(`SELECT c.relname AS name FROM pg_class c WHERE c.relnamespace = (SELECT relnamespace FROM pg_class WHERE oid = 'pages'::regclass) AND c.relkind IN ('r', 'p') AND NOT c.relispartition`)).map(t => t.name));
       const trigger = (when: string, table: string, each: string, name = 'gbrain_closed') => tx.executeRaw(`CREATE OR REPLACE TRIGGER ${name} BEFORE ${when} ON ${schema}.${quoted(table)} FOR EACH ${each} EXECUTE FUNCTION ${schema}.gbrain_closed()`);

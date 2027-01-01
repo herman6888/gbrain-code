@@ -1,5 +1,6 @@
 //! What the store holds, and every change it accepts.
 
+use crate::made_from::is_for_owner_unsaid;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -109,7 +110,7 @@ rows! {
 // Who is in, and that the brain is still being built. Owned by the store itself. `email` and `groups` are for the host and for models, which know from them who the people are.
 // One who was removed stays, `disabled`. `sources` are those a member may read. Without it, that's every one that isn't `owner_only` and
 // belongs to nobody else. A source without a row is nobody's: only the command line reads it. With `private_to`, a member's id or `owner` for the brain's owner, everything in the
-// source counts as marked private and is for that person alone, whatever `owners` and `owner_only` say. What is read from its files is trusted no more than `trust` says, if it says anything. Pages of an `archived` source are in no list for search, whoever asks. `owners` are the members a source belongs to, and they read what is private in it. `readers` are those it is shared with, in shipped GBrain's `access_member_sources`: nobody else reads it, and what is private in it is for the brain's owner. In one that is `all_private`, whatever is saved gets the private mark.
+// source counts as marked private and is for that person alone, whatever `owners` and `owner_only` say. What is read from its files is trusted no more than `trust` says, if it says anything. Pages of an `archived` source are in no list for search, whoever asks. `owners` are the members a source belongs to, and they read what is private in it. `readers` are those it is shared with, in shipped GBrain's `access_member_sources`: nobody else reads it, and what is private in it is for the brain's owner. In one that is `all_private`, whatever is saved gets the private mark. A copied one has the folder rules it came with in `kept`, and what they cover is private too.
 rows! {
     30 Member { id: String, email: String, groups: Vec<String>, disabled: bool, sources: Option<BTreeSet<String>>, kept: Value }
     32 Source { id: String, owner_only: bool, owners: Vec<String>, readers: Vec<String>, archived: bool, private_to: String, all_private: bool, trust: String, kept: Value }
@@ -376,11 +377,17 @@ impl Body {
 }
 impl Version {
     pub fn is_private(&self) -> bool {
-        self.frontmatter["visibility"] == "private"
+        self.frontmatter["visibility"] == "private" || is_for_owner_unsaid(&self.kind, &self.frontmatter)
     }
 }
 impl Fact {
     pub fn is_private(&self) -> bool {
         self.visibility != "world"
+    }
+    /// Whether its row in the page's file, or in the database it was copied from, was struck out because somebody asked to forget it.
+    pub(crate) fn says_forgotten(&self) -> bool {
+        let says = |kept: &Value| kept["context"].as_str().is_some_and(|c| c.starts_with("forgotten:"));
+        let copied = self.kept["postgres"].as_str().and_then(|row| serde_json::from_str(row).ok());
+        says(&self.kept) || copied.is_some_and(|row| says(&row))
     }
 }

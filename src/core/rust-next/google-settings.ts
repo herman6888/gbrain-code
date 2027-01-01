@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGoogleSourceConfig } from '../google/source-config.ts';
-import type { GoogleService, GoogleSourceState } from '../google/types.ts';
+import type { GoogleService, GoogleSourceConfig, GoogleSourceState } from '../google/types.ts';
 import { opError } from '../ops/contract.ts';
 
 /** `t:` a thread, `c:` a contact, `e:` an event, each with Google's own id. */
@@ -34,10 +34,12 @@ export function purgedNames(slug: string): string[] {
   return [`page:${sha256(slug)}`, ...(end ? [`page:${sha256(`${slug.split('/')[0]}/*-${end}`)}`] : [])];
 }
 /** The same for an item, whose page would be `slug`, with the note that purges make now (`purgedItemMarks`). */
-export const purgedItem = (key: string, id: string, slug: string): string[] => [`item:${sha256(JSON.stringify({ [key]: id }))}`, `page:${sha256(slug)}`, `page:${sha256(`${slug.split('/')[0]}/*-${sha256(id).slice(0, 8)}`)}`];
+export const purgedItem = (key: string, id: string, slug: string): string[] => [`item:${sha256(JSON.stringify({ [key]: id }))}`, `page:${sha256(slug)}`, `page:${sha256(`${slug.split('/')[0]}/*-${sha256(id).slice(0, 8)}`)}`, purgedBeside(slug, id)];
+/** The same for a contact's page that was purged while another page named the contact, which that purge took for the contact's. */
+export const purgedBeside = (slug: string, id: string) => `page:${sha256(`${slug}\n${id}`)}`;
 
 export const ID_KEY = { t: 'thread_id', c: 'google_contact_id', e: 'event_id' } as const;
-interface SavedItem { k: string; slug: string; revision: string; gone?: true; left?: true }
+interface SavedItem { k: string; slug: string; revision: string; gone?: true; left?: true; named?: true }
 /** What was saved, the last line for each item. */
 export function savedItems<T extends SavedItem = SavedItem>(dir: string, source: string): { all: Map<string, T>; lines: number } {
   const file = join(dir, 'google', `${source}.items`), all = new Map<string, T>();
@@ -46,11 +48,13 @@ export function savedItems<T extends SavedItem = SavedItem>(dir: string, source:
   for (const line of lines) try { const item = JSON.parse(line) as T; all.set(item.k, item); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
   return { all, lines: lines.length };
 }
-/** For the way back. `written`: the hash of the text that each page had when it was last written from Google, by its name; nobody has changed one that still has it. `marks`: what a purge of each item leaves in the old brain. */
-export function broughtByGoogle(dir: string, source: string): { written: Map<string, string>; marks: Array<{ slug: string; mark: string }> } {
+/** For the way back. `contacts`: the page of each contact, and whether it is still written from Google; one that isn't can be deleted, and is the contact's as long as it is. `written`: the hash of the text that each page had when it was last written from Google, by its name; nobody has changed one that still has it. `marks`: what a purge of each item leaves in the old brain. */
+export function broughtByGoogle(dir: string, source: string): { written: Map<string, string>; marks: Array<{ slug: string; mark: string }>; contacts: Array<{ slug: string; id: string; isWritten: boolean }> } {
   const items = [...savedItems(dir, source).all.values()];
+  const there = items.filter(i => !i.gone && !i.left);
   return {
-    written: new Map(items.filter(i => i.revision && !i.gone && !i.left).map(i => [i.slug, i.revision])),
+    contacts: items.filter(i => i.slug && !i.named && i.k.startsWith('c:')).map(i => ({ slug: i.slug, id: i.k.slice(2), isWritten: !i.gone && !i.left })),
+    written: new Map(there.filter(i => i.revision).map(i => [i.slug, i.revision])),
     marks: items.map(({ k, slug }) => { const mark = purgedItem(ID_KEY[k[0] as 't'], k.slice(2), slug)[0]!; return { slug: slug || mark, mark }; }),
   };
 }
@@ -61,6 +65,15 @@ export function googleSettings(dir: string, source: string): GoogleSettings | nu
   if (!existsSync(file)) return null;
   try { return JSON.parse(readFileSync(file, 'utf8')) as GoogleSettings; } catch { throw opError('config_error', `${file} can't be read, so nothing was taken from Google for ${source}.`, 'Correct it. To read everything again, keep only its config.'); }
 }
+
+/** What a source with these settings needs and this engine doesn't have yet. Without it mail would be saved that the owner wants kept out or private. */
+export const lacksHere = (cfg: Pick<GoogleSourceConfig, 'access' | 'ingestTiers' | 'privateSendersFile'>): string =>
+  [...(cfg.access === 'gbrainio' ? ['access through gbrain.io'] : []), ...(cfg.ingestTiers ? ['ingest tiers'] : []), ...(cfg.privateSendersFile ? ['a list of private senders'] : [])].join(' and ');
+/** The settings of a source in the brain that was moved, as its row has them. */
+export const configThere = (config: unknown) => (typeof config === 'string' ? JSON.parse(config) : config ?? {}) as Record<string, unknown>;
+/** What to do about a moved source that `gbrain sources add` refuses. */
+export const refusedHere = (id: string, lacks: string) =>
+  `it gets no new mail, contacts or events here, because the rust-next engine doesn't have ${lacks} yet. Its pages stay. gbrain engine back takes you back to the old brain, which reads it again. gbrain sources archive ${id} ends this reminder and hides its pages from search`;
 
 /** Google sources that came with a moved brain (`moved_from.google` in config.json) and that nobody has added yet, each with what to do. */
 export const notAddedYet = (config: object, dir: string, sources: Array<{ id: string; archived: boolean }>): Array<{ id: string; says: string }> =>

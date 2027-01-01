@@ -23,14 +23,17 @@ import { opError, OperationError } from '../ops/contract.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { withCoordinatedWrite, withTrustKeep } from '../persistence/context.ts';
 import { sha256, stableJson } from '../persistence/digest.ts';
+import { savesClaimFolders } from '../persistence/claim-origins.ts';
+import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { rehomeRows } from '../persistence/page-move-rows.ts';
 import { purgeDeletedPagesCoordinated } from '../persistence/purge-deleted.ts';
 import { readHonorAliases } from '../search/private-visibility.ts';
 import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from '../fence-shared.ts';
 import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END, type ParsedTake } from '../takes-fence.ts';
-import { holdAgainst } from './bring-check.ts';
+import { holdAgainst, openAgain } from './bring-check.ts';
 import { Folders, type Keep } from './bring-files.ts';
+import { closedInFile, giveBack, wasClosedItself } from './limited.ts';
 import type { Committed } from './own-checkouts.ts';
 import { closeFacts, closeFirst, sealAgain, sealedOf, writeRows } from './bring-close.ts';
 import { atOneMoment, factsOn, openFacts, pagesNamed, readPages, versionsOf, type Survey } from './read-postgres.ts';
@@ -41,8 +44,10 @@ export interface Change {
   number: number;
   gone?: true;
   fact?: Raw;
-  page?: { source: string; slug: string; title?: string; kind?: string; frontmatter?: Raw; deleted_at?: string; trust?: string; kept?: { rows?: Record<string, string[]> } };
+  page?: { source: string; slug: string; path?: string; title?: string; kind?: string; frontmatter?: Raw; created_at?: string; deleted_at?: string; trust?: string; kept?: { postgres?: string; rows?: Record<string, string[]> } };
   private?: boolean;
+  /** Only certain readers may read it here, and they get it back at the end. */
+  limited?: true;
   /** Whether its name means this page there. */
   current?: boolean;
   file?: string | null;
@@ -66,8 +71,8 @@ const nameOf = (p: { source: string; slug: string }) => `${p.source}/${p.slug}`;
 /** What the brain there says of itself. Each reads its list from the beginning, as often as it's asked. */
 export interface There {
   changes: () => AsyncIterable<Change>;
-  /** What every name means there, changed or not: number, source, name, whether it's deleted and whether it's private. */
-  pages: () => AsyncIterable<[number, string, string, boolean, boolean]>;
+  /** What every name means there, changed or not: number, source, name, whether it's deleted, whether only its owner reads it, and its `visibility`. It can be the owner's alone without saying so: for what it was made from. */
+  pages: () => AsyncIterable<[number, string, string, boolean, boolean, unknown]>;
   /** The numbers of its private facts. */
   privateFacts: () => AsyncIterable<number>;
   /** Everything that was forgotten there. Of the words it has only a print. */
@@ -80,15 +85,21 @@ export interface There {
 /** Where a page waits while another one has its place. Nobody reads it without being told of it. */
 const ASIDE = 'moved-back-aside';
 
-export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen: Survey, of: { facts?: unknown }, since: string, there: There, git: Committed, keep: Keep, say: (line: string) => void): Promise<Brought> {
+export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen: Survey, of: { facts?: unknown }, since: string, said: There, git: Committed, keep: Keep, say: (line: string) => void): Promise<Brought> {
   const brought: Brought = { saved: 0, deleted: 0, purged: 0, moved: 0, forgotten: 0, versions: 0, same: 0, differences: [] };
+  const isCopied = (id: number) => id <= seen.highestPage;
+  // It's the same for every step, so none of them opens a page that only certain readers may read.
+  const there: There = !seen.limitedAsPrivate ? said : { ...said, changes: async function* () { for await (const c of said.changes()) yield closedInFile(c, isCopied); } };
   const { changes } = there;
   const run = randomUUID().slice(0, 8);
   let writes = 0;
   const ctx = (sourceId: string) => ({ engine, config, logger: { info: () => undefined, warn: () => undefined, error: () => undefined }, dryRun: false, remote: false, sourceId }) as unknown as OperationContext;
   const save = async (operation: string, page: { id?: number; source: string; slug: string }, params: Raw) => {
-    const submit = (over: string | true) => submitPageMutation(ctx(page.source), { operation, params: { slug: page.slug, source_id: page.source, request_id: `move-back-${run}-${++writes}`, ...params, brought_back: over }, waitMs: 120_000 } as never);
-    try { await submit(isFiled(page) ? 'in_git' : true); } catch (e) {
+    const submit = (over: string | true, more: Raw = {}) => submitPageMutation(ctx(page.source), { operation, params: { slug: page.slug, source_id: page.source, request_id: `move-back-${run}-${++writes}`, ...params, ...more, brought_back: over }, waitMs: 120_000 } as never);
+    const writesNoFile = isFiled(page) || operation !== 'put_page' && await isOnlyRead(page.source);
+    try { await submit(writesNoFile ? 'in_git' : true); } catch (e) {
+      // Its file was taken out of Git before it was restored there, and this brain never puts one into that folder. So the page is in the database alone.
+      if (operation === 'restore_page' && writesNoFile && e instanceof OperationError && e.detail === 'canonical_file_absent') { await submit('in_git', { detach: true }); return; }
       const changed = e instanceof OperationError && e.code === 'source_changed' ? await folders.keepChanged(page) : undefined;
       if (changed === undefined) throw e;
       await submit(changed);
@@ -100,6 +111,12 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     if (page.id !== undefined && isCopied(page.id) && pageOf.get(nameOf(page)) !== page.id && git.has(page)) return true;
     const known = page.id !== undefined && isCopied(page.id) ? light.get(page.id) : undefined, at = known?.current ? known : page;
     return git.has(at) && !light.get(pageOf.get(nameOf(at))!)?.private;
+  };
+  // This brain never writes into that folder. So a page that is deleted there keeps its file here, and the owner is told of it.
+  const onlyRead = new Map<string, boolean>();
+  const isOnlyRead = async (source: string) => {
+    if (!onlyRead.has(source)) onlyRead.set(source, !savesClaimFolders(engine) && await getWorktreeBinding(engine, source) === null);
+    return onlyRead.get(source)!;
   };
   const reading = <T>(what: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => withEngineScope(tx, async () => {
     await atOneMoment(tx);
@@ -118,20 +135,32 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   // One that was deleted and written again is another page there. Here a name is one page, and the one that is there now is it.
   const pageOf = new Map<string, number>();
   const openVersions: number[] = [];
+  /** Closed here before the brain moved. This brain opens none of them because the other one did. */
+  const staysClosed = new Set<string>();
   for await (const c of changes()) {
     if (c.gone) light.set(c.number, { gone: true, deleted: false, private: false, current: false, source: '', slug: '' });
     if (!c.page) continue;
     light.set(c.number, { gone: false, deleted: Boolean(c.page.deleted_at), private: c.private === true, current: c.current === true, source: c.page.source, slug: c.page.slug });
     if (c.current) pageOf.set(nameOf(c.page), c.number);
+    if (wasClosedItself(c)) staysClosed.add(nameOf(c.page));
     if (c.current && !c.private) openVersions.push(...c.open_versions ?? []);
   }
-  const isCopied = (id: number) => id <= seen.highestPage;
+  /** Pages that are deleted or purged there, and whose file nobody took out of Git. */
+  const stillFiled = async () => {
+    const found = new Map<string, string>();
+    for (const p of [...[...light.values()].filter(p => p.deleted && p.current), ...purged.filter(p => !pageOf.has(nameOf(p)))]) {
+      const path = git.fileOf(p);
+      if (path !== undefined && await isOnlyRead(p.source)) found.set(nameOf(p), path);
+    }
+    return found;
+  };
   const pages = async function* () { for await (const c of changes()) if (c.page && c.current) yield c as Change & { page: NonNullable<Change['page']> }; };
   const here = async (): Promise<Here[]> => (await engine.executeRaw<Raw>('SELECT id, source_id AS source, slug, deleted_at IS NOT NULL AS deleted FROM pages WHERE id = ANY($1::int[]) OR id > $2 ORDER BY id', [[...light.keys()].filter(isCopied), seen.highestPage]))
     .map(p => ({ id: n(p.id), source: s(p.source), slug: s(p.slug), deleted: p.deleted === true }));
 
   // A page of an earlier try is one that the other brain has given no number of here.
   const all = await here();
+  const purged = all.filter(p => light.get(p.id)?.gone).map(({ source, slug }) => ({ source, slug }));
   const isAnother = (p: Here) => (isCopied(p.id) ? !light.get(p.id)!.gone && !light.get(p.id)!.current : pageOf.has(nameOf(p)));
   // Some were deleted before the brain moved, and another page has their name now.
   const under = [...light.values()].filter(p => p.current), names: Here[] = [];
@@ -198,6 +227,15 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     return p && { ...p, facts: await factsOn(tx, p.page as { source: string; slug: string }) } as Raw & { body: Body; facts: Awaited<ReturnType<typeof factsOn>> };
   });
   const refused = new Map<string, string>();
+  // One page that this brain can't take, such as one that is too long for it, keeps nobody from going back.
+  const isTaken = async (page: { source: string; slug: string }, how: () => Promise<void>) => {
+    try { await how(); return true; } catch (e) {
+      if (!(e instanceof OperationError || e instanceof FenceRewriteRefusal)) throw e;
+      refused.set(nameOf(page), e.message);
+      return false;
+    }
+  };
+  const restore = (page: { source: string; slug: string }, at: { source: string; slug: string; id?: number }) => isTaken(page, () => save('restore_page', at, { force: true }));
   let done = 0;
   /** The page as it is there, in the place that it has here. */
   const bring = async ({ page, ...c }: Change & { page: NonNullable<Change['page']> }, at: { source: string; slug: string; id?: number; deleted?: boolean }) => {
@@ -209,20 +247,16 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     let isLive = at.id !== undefined && !at.deleted;
     if (!isSame && torn) refused.set(nameOf(page), 'its facts table can\'t be read whole, and has a private fact or a forgotten one');
     else if (!isSame && file !== undefined) {
-      if (at.deleted) { await save('restore_page', at, { force: true }); isLive = true; }
+      if (at.deleted) isLive = await restore(page, at);
       const body = before?.body ?? {};
       const stored = textOf(body);
-      try {
+      if (!at.deleted || isLive) await isTaken(page, async () => {
         const whole = withHiddenFacts(file, stored, body.open ? body.open.join('\n') : stored, before?.facts ?? [], c.facts ?? [], page.slug);
         await save('put_page', at, { content: withHeldTakes(whole, stored, hidden.takes), force: true, allow_empty: true, ...(page.trust ? { brought_trust: page.trust } : {}) });
         isLive = true;
         if (isHoldingSlug(page.slug)) await nameSubjects(engine, await reading(tx => factsOn(tx, at)), (c.facts ?? []).map(([, f]) => f).filter(f => !f.expired_at));
-      } catch (e) {
-        // One page that this brain can't take, such as one that is too long for it, keeps nobody from going back.
-        if (!(e instanceof OperationError || e instanceof FenceRewriteRefusal)) throw e;
-        refused.set(nameOf(page), e.message);
-      }
-    } else if (at.deleted && !page.deleted_at) await save('restore_page', at, { force: true });
+      });
+    } else if (at.deleted && !page.deleted_at) await restore(page, at);
     if (page.deleted_at && isLive) await save('delete_page', at, { force: true });
     if (!refused.has(nameOf(page))) brought[page.deleted_at ? 'deleted' : 'saved']++;
   };
@@ -259,8 +293,8 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     }
   }
   await folders.finish(page => pageOf.has(nameOf(page)));
-  const filed: Array<{ source: string; slug: string }> = [];
-  for await (const c of pages()) if (!c.private && !c.page.deleted_at && git.has(c.page) && !refused.has(nameOf(c.page))) filed.push({ source: c.page.source, slug: c.page.slug });
+  const filed: Array<{ source: string; slug: string; path: string }> = [];
+  for await (const c of pages()) if (!c.private && !c.page.deleted_at && git.has(c.page) && !refused.has(nameOf(c.page))) filed.push({ source: c.page.source, slug: c.page.slug, path: c.page.path ?? '' });
   await git.note(engine, filed);
   for await (const c of changes()) if (c.page) brought.versions += await keepVersions(engine, reading, c as never, since, isCopied(c.number));
 
@@ -284,6 +318,8 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     brought.differences.push({ name, what: 'note', how: bytes ? `a save of it was set aside on the Rust engine, because its file had another text, and what it says is in ${keep(`${name}.${sha256(bytes).slice(0, 8)}`, bytes)} now` : 'on the Rust engine a save that deletes it was set aside, because its file had another text' });
   }
   brought.differences.push(...[...git.unread, ...folders.notes].map(note => ({ ...note, what: 'note' as const })));
+  for (const [name, path] of await stillFiled()) brought.differences.push({ name, how: `it is deleted, but its file ${path} is still in the Git repository of ${name.split('/')[0]}, which gbrain only reads. gbrain sync --full makes the page live again from it. To keep it deleted, remove the file and commit that`, what: 'held' });
+  await openAgain(engine, there, new Set([...refused.keys(), ...staysClosed]));
   await holdAgainst(engine, reading, seen, of, there, new Set(refused.keys()), brought.differences);
 
   for await (const { number, fact } of changes()) {
@@ -302,6 +338,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
       for (const t of hidden.takes) if (t.active) differ(`what ${t.holder} thinks, "${t.claim}", isn't here either`, 'held');
       continue;
     }
+    await keepDays(engine, isCopied(now!.id) ? undefined : { id: now!.id, day: page.created_at }, page.slug, (c.facts ?? []).map(([, f]) => f), p.facts.filter(f => f.id > n(of.facts)));
     if (!c.private && p.private === true) differ('it is open there and private here', 'note');
     if (file !== undefined) {
       const how = differs(file, s(p.file), hidden, p.body, page.slug);
@@ -324,6 +361,10 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     const claims = await engine.executeRaw<Raw>('SELECT claim, holder, active FROM takes WHERE page_id = $1', [now!.id]);
     for (const t of hidden.takes) if (t.active && !claims.some(o => o.active === true && takeKey(o) === takeKey(t))) differ(`what ${t.holder} thinks, "${t.claim}", is missing`, 'held');
   }
+  if (seen.limitedAsPrivate) brought.differences.push(...await giveBack(engine, reading, { changes: said.changes, isCopied, refused: new Set(refused.keys()), saveAgain: async page => {
+    const [p] = await reading(tx => readPages(tx, seen, [page.id]));
+    if (p) await save('put_page', page, { content: await reading(tx => wholeFile(tx, { ...p, private: false })), force: true, allow_empty: true });
+  } }));
   return brought;
 }
 
@@ -337,6 +378,20 @@ async function forWhom(tx: BrainEngine, source: string, all: FiledWithdrawal[]):
     WHERE EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND f.expired_at IS NULL AND f.visibility = w.visibility AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)))`,
   [source, JSON.stringify(free.map((w, at) => ({ at, visibility: w.visibility, fact_hash: w.fact_hash })))])).map(o => n(o.at)));
   return [...all, ...free.filter((_, at) => !said.has(at)).map(w => ({ ...w, subject: '*' }))];
+}
+
+/** A save gives what is new here today's day. What was made there keeps its own: search goes by it wherever nothing else has a date. `updated_at` stays, so that what looks for changes finds it. */
+async function keepDays(engine: BrainEngine, page: { id: number; day?: string } | undefined, slug: string, there: Raw[], here: HereFact[]): Promise<void> {
+  const days = new Map<string, string>();
+  // Of two that say the same, the one that still holds counts.
+  for (const f of [...there].sort((a, b) => Number(!a.expired_at) - Number(!b.expired_at))) if (f.created_at) days.set(factKey(slug, f.text, f.subject), s(f.created_at));
+  const facts = here.flatMap(f => { const day = days.get(factKey(slug, f.text, f.subject)); return day ? [{ id: f.id, day }] : []; });
+  if (!page?.day && !facts.length) return;
+  await writeRows(engine, async tx => {
+    if (page?.day) await tx.executeRaw(`UPDATE pages SET created_at = $2::text::timestamptz, effective_date = CASE WHEN effective_date_source = 'fallback' THEN $2::text::timestamptz ELSE effective_date END
+      WHERE id = $1 AND created_at > $2::text::timestamptz`, [page.id, page.day]);
+    if (facts.length) await tx.executeRaw('UPDATE facts f SET created_at = d.day FROM jsonb_to_recordset($1::text::jsonb) AS d(id bigint, day timestamptz) WHERE f.id = d.id AND f.created_at > d.day', [JSON.stringify(facts)]);
+  });
 }
 
 type Save = (operation: string, page: { source: string; slug: string }, params: Raw) => Promise<void>;
@@ -407,13 +462,16 @@ const factKey = (slug: string, text: unknown, subject: unknown) => (isHoldingSlu
  * `facts` and `takes` are what the brain there has of a page and its file doesn't say, because others get that file. `torn`: the
  * page has a private fact, and a facts table that can't be read whole. `here` is the page in this brain.
  */
-function saidOf(page: NonNullable<Change['page']>, { file, facts, ...c }: Pick<Change, 'file' | 'facts' | 'private'>, here: (Raw & { body: Body; facts: HereFact[] }) | undefined, forgotten: ReadonlySet<string> = new Set()): { file?: string; hidden: Hidden; torn: boolean } {
+function saidOf(page: NonNullable<Change['page']>, { file, facts, ...c }: Pick<Change, 'file' | 'facts' | 'private' | 'limited'>, here: (Raw & { body: Body; facts: HereFact[] }) | undefined, forgotten: ReadonlySet<string> = new Set()): { file?: string; hidden: Hidden; torn: boolean } {
   const mine = (facts ?? []).map(([, f]) => f).filter(f => f.visibility !== 'world');
   const inFile = new Set(mine.filter(f => f.in_file === true).map(f => factKey(page.slug, f.text, f.subject)));
   const live = new Set((facts ?? []).filter(([, f]) => !f.expired_at).map(([, f]) => factKey(page.slug, f.text, f.subject)));
   const said = typeof file === 'string' ? withForgotten(file, here ? textOf(here.body) : '', live, forgotten, page.slug) : undefined;
   const open = new Set((facts ?? []).filter(([, f]) => f.visibility === 'world').map(([, f]) => factKey(page.slug, f.text, f.subject)));
-  const whole = said == null || c.private ? said : withPrivateCells(said, inFile, open, shownOf(here), page.slug);
+  // There every fact of such a page is private, so what its readers may not see is what they don't see here.
+  const keyOf = (f: { text: string; subject: string }) => factKey(page.slug, f.text, f.subject), closed = new Set((c.limited && here?.facts || []).filter(f => f.private).map(keyOf));
+  for (const f of here?.facts ?? []) if (!f.private) closed.delete(keyOf(f));
+  const whole = said == null || (c.private && !closed.size) ? said : c.private ? withPrivateCells(said, closed, new Set(factsIn(said, page.slug).facts.map(f => factKey(page.slug, f.claim, f.entity))), '', page.slug) : withPrivateCells(said, inFile, open, shownOf(here), page.slug);
   return {
     ...(typeof file === 'string' ? { file: whole ?? said ?? file } : {}), torn: said === null || (whole === null && (mine.length > 0 || here?.facts.some(f => f.private) === true)),
     hidden: { facts: new Set(mine.map(f => factKey(page.slug, f.text, f.subject))), takes: (page.kept?.rows?.takes ?? []).map(row => JSON.parse(row) as Raw).map(t => ({ claim: s(t.claim), holder: s(t.holder), active: t.active === true })) },

@@ -60,8 +60,10 @@ test/agent-policy.test.ts
 test/alias-source-cascade-5094.test.ts
 test/atom-rescan-keeps-fields.test.ts
 test/atom-retirement-keeps-trust-9456.test.ts
+test/attachments-follow-their-page-13109.test.ts
 test/attribution-backfill-history.test.ts
 test/auth-create-member-scopes.test.ts
+test/background-names-its-target-15023.test.ts
 test/background-rerun-after-completion-12403.test.ts
 test/backlinks-type-exists-gbra449.test.ts
 test/backstop-same-page-shadow-managed-6333.test.ts
@@ -108,6 +110,7 @@ test/claude-cli-output-cap.test.ts
 test/cleanup-keeps-files.test.ts
 test/cli-page-writes.test.ts
 test/cli-writes-reach-git.test.ts
+test/closed-links-beside-reads.test.ts
 test/code-edges-parity.test.ts
 test/colon-slug-windows-5032.test.ts
 test/comm-feat-1211-f1-source-boosts-post-rerank.test.ts
@@ -147,6 +150,7 @@ test/corpus-retention-command-text-13131.test.ts
 test/corrected-claim-stays-replaced-13259.test.ts
 test/corrected-fact-stays.test.ts
 test/correction-ends-own-fact-behind-copies-14603.test.ts
+test/counts-name-their-sources-14949.test.ts
 test/cycle-registered-checkouts.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
@@ -198,6 +202,7 @@ test/doctor-facts-no-worker-6991.test.ts
 test/doctor-frontmatter-holds.test.ts
 test/doctor-guard-ledger-checks.test.ts
 test/doctor-image-embedding-coverage.test.ts
+test/doctor-keeps-finished-checks-14701.test.ts
 test/doctor-keyword-plan-6495.test.ts
 test/doctor-owner-identity.test.ts
 test/doctor-purged-page-facts-count.test.ts
@@ -206,6 +211,7 @@ test/doctor-reached-database-warning.test.ts
 test/doctor-routing-skill-pack-source.test.ts
 test/doctor-second-copy-advice.test.ts
 test/doctor-session-lane-gbra133.test.ts
+test/doctor-source-cycle-failing-phase.test.ts
 test/doctor-strict-facts-outside-git.test.ts
 test/doctor-sync-freshness-skill-pack-6076.test.ts
 test/doctor-typed-reads-deadline.test.ts
@@ -544,6 +550,7 @@ test/extract-atoms-world-fence-rows.test.ts
 test/extract-endpoint-revision.serial.test.ts
 test/extract-entities-managed.test.ts
 test/extract-facts-fence-failure-health-8758.test.ts
+test/extract-failed-pages-exit.test.ts
 test/extract-ner-lost-links-13596.test.ts
 test/extract-stale-frontmatter-loop-9295.test.ts
 test/extract-stale-managed-signal-gbra438.test.ts
@@ -556,6 +563,7 @@ test/fact-fence-adoption-exits.test.ts
 test/fact-page-inputs.test.ts
 test/fact-purge-lookup-timeout-6511.test.ts
 test/fact-reads-page-access.test.ts
+test/fact-repeat-confirmed.test.ts
 test/fact-words-indic-scripts-13236.test.ts
 test/facts-absorb-defer-contention-6991.test.ts
 test/facts-absorb-destination-doctor-6991.test.ts
@@ -573,6 +581,7 @@ test/facts-multi-fence-safety-11003.test.ts
 test/facts-name-keys-7207.test.ts
 test/facts-numbers-stay-13567.test.ts
 test/facts-publication-large-fence-6898.test.ts
+test/facts-rarer-words-14993.test.ts
 test/facts-relink-owner-gst3216.test.ts
 test/facts-saved-about-a-page.test.ts
 test/facts-stranded-recovery-6991.test.ts
@@ -607,6 +616,7 @@ test/file-upload-rename-protection-12988.test.ts
 test/files-mirror-redirect-restore-12499.test.ts
 test/files-redirect-keeps-mdx-notes.test.ts
 test/find-orphans-private-rule-13166.test.ts
+test/first-line-indentation-11933.test.ts
 test/first-session-suggestion.test.ts
 test/folder-holding-coverage-gst2497.test.ts
 test/folder-holding-page-gst2492.test.ts
@@ -679,6 +689,7 @@ test/graduation-target.test.ts
 test/graduation-verify-sync-freshness.test.ts
 test/graduation-verify.test.ts
 test/grandfather-managed.test.ts
+test/graph-links-follow-facts.test.ts
 test/gst-7048-sparse-canonical-routing.test.ts
 test/guard-ledger-recreate-errors.test.ts
 test/guess-never-ends-user-fact.test.ts
@@ -951,6 +962,7 @@ test/memory-moment/scoped-corrections-shadow.test.ts
 test/memory-moment/scoped-corrections-v2.test.ts
 test/memory-moment/silent-wire-and-standing-rules.test.ts
 test/mentions-archived-sources-11441.test.ts
+test/mentions-managed.test.ts
 test/migrate-after-backup-restore.serial.test.ts
 test/migration-0-53-host-move-7900.test.ts
 test/migration-managed-read-indexes.test.ts
@@ -983,6 +995,7 @@ test/origin-guard-6948.test.ts
 test/origin-twin-sequence-7150.test.ts
 test/origin-twins-6948.test.ts
 test/orphan-effect-diagnostics-7985.test.ts
+test/outage-calls-end-13838.test.ts
 test/outside-wave-dec14-doctor-db.test.ts
 test/overwritten-edits-6712.test.ts
 test/own-session-private-notes.test.ts
@@ -1010,6 +1023,7 @@ test/page-embedding-install-batch.test.ts
 test/page-embedding-lease.serial.test.ts
 test/page-facts-embedded-on-save.serial.test.ts
 test/page-history-guards-gbra286.test.ts
+test/page-id-lookups.test.ts
 test/page-move-keeps-records.test.ts
 test/page-prepare-shared-origin-6517.test.ts
 test/page-purge-batch-sweep-6884.test.ts
@@ -1144,6 +1158,7 @@ test/persistence-capacity-notices.test.ts
 test/persistence-commit-durability.test.ts
 test/persistence-connection-loss-retries.test.ts
 test/persistence-crash-robot-seed-25913.test.ts
+test/persistence-cut-off-write.test.ts
 test/persistence-deactivate.test.ts
 test/persistence-diagnostics.test.ts
 test/persistence-drift-classifier-shadow-6170.test.ts
@@ -1236,6 +1251,7 @@ test/purge-fact-unseen-and-restored.test.ts
 test/purge-fact.test.ts
 test/purge-follows-retention-setting-14116.test.ts
 test/purge-global-marker.test.ts
+test/purge-indented-page-11933.test.ts
 test/purge-keeps-only-copies-13447.test.ts
 test/purge-keeps-own-lines-13031.test.ts
 test/purge-keeps-restored-file.test.ts
@@ -1277,6 +1293,8 @@ test/qm-scope-writes.test.ts
 test/quarantine-scan-page-kind.test.ts
 test/queued-rebuild-kept-13556.test.ts
 test/queued-rebuild-segmented-13556.test.ts
+test/quiet-bookkeeping-reads.test.ts
+test/quiet-link-sweeps.test.ts
 test/rank-entities-plan-parity.test.ts
 test/read-meta-diag.test.ts
 test/read-only-nowrite-guard.test.ts
@@ -1308,6 +1326,7 @@ test/refresh-write-barrier.test.ts
 test/refuse-lowering-10859.test.ts
 test/reindex-multimodal-id-order.test.ts
 test/relationship-closure-readers.test.ts
+test/relink-late-miss-keeps-link-14961.test.ts
 test/remediation-manual-only.test.ts
 test/remember-batch-entity-7432.test.ts
 test/remember-companion-worktree-drift.test.ts
@@ -1332,6 +1351,7 @@ test/removed-source-grants.test.ts
 test/removed-text-stays-13300.test.ts
 test/rename-after-night-purge.test.ts
 test/rename-atom-lineage-7462.test.ts
+test/rename-identity-readers.test.ts
 test/rename-rekey-keeps-trust-10003.test.ts
 test/rename-rekeys-attachments.test.ts
 test/renamed-page-keeps-unfiled-facts-13977.test.ts
@@ -1392,8 +1412,10 @@ test/said-facts-both-stay.test.ts
 test/salience-enrich-parity.test.ts
 test/salience-future-dates.test.ts
 test/save-names-purged-rows.test.ts
+test/saved-is-not-called-unsaved.test.ts
 test/saved-key-goes-first.test.ts
 test/saved-rule-shared-check.test.ts
+test/saves-never-wait-for-facts-11880.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
 test/schema-use-keeps-file-config.test.ts
@@ -1450,8 +1472,10 @@ test/shared-skills-source-opt-out.test.ts
 test/shared-skills-writer-boundary.test.ts
 test/slack-large-day.test.ts
 test/slash-command-args-scrubber.test.ts
+test/sleeping-computer-save.test.ts
 test/slug-move-keeps-trust-9735.test.ts
 test/slug-spelling-index.test.ts
+test/source-chunk-counts-from-index.test.ts
 test/source-lifecycle-dry-run-physical-root-6849.test.ts
 test/source-purge-stranded-pages-7072.test.ts
 test/source-resolver-auxiliary-sources-13025.test.ts
@@ -1475,6 +1499,7 @@ test/stats-archived-sources-14127.test.ts
 test/stats-health-source-scope.test.ts
 test/status-snapshot-source-scope.test.ts
 test/stdio-member-status.test.ts
+test/stdio-refuses-an-archived-default-source-13509.test.ts
 test/stored-page-rewrites-keep-newer-save.test.ts
 test/stored-secrets-kept-on-save-13053.test.ts
 test/strict-background-writers-gst2492.test.ts
@@ -1493,6 +1518,7 @@ test/sync-classic-drift-7199.test.ts
 test/sync-concurrent-write-deleted-hold-8751.test.ts
 test/sync-db-only-folder-spellings.test.ts
 test/sync-disabled-cycle-window.test.ts
+test/sync-discarded-uncommitted-text-12483.test.ts
 test/sync-discovery-legacy-origin-7130.test.ts
 test/sync-drain-claims.test.ts
 test/sync-drain-effect-recovery-blocked.test.ts
@@ -1591,6 +1617,7 @@ test/sync-uppercase-markdown-13036.test.ts
 test/sync-waiver-budget.test.ts
 test/sync-waiver-run-imports.test.ts
 test/sync-working-tree-sparse-checkout.test.ts
+test/sync-written-drift-hold-14929.test.ts
 test/synthesis-refresh-hold-13989.test.ts
 test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts
@@ -1623,6 +1650,7 @@ test/transcripts-export-tool-results.test.ts
 test/transcripts-gemini-compression-13408.test.ts
 test/transcripts-gemini-legacy-resume-12640.test.ts
 test/transcripts-keep-emails-and-names.test.ts
+test/transcripts-openclaw-before-reset.test.ts
 test/transcripts-openclaw-long-messages-13413.test.ts
 test/transcripts-other-agents-words-12768-12725.test.ts
 test/transcripts-purged-session-managed-12768.test.ts

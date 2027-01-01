@@ -10,21 +10,24 @@ import { autopilotLockPath, autopilotPauseReason } from '../../core/autopilot-pa
 import { loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { registerSignalOwner } from '../../core/process-cleanup.ts';
+import { isDue } from '../../core/rust-next/backup-settings.ts';
 import { isRustNext } from '../../core/rust-next/kind.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { spawn } from '../../core/spawn.ts';
-import { archiveState } from './archive.ts';
+import { archiveState, savesByItself } from './archive.ts';
 import { keeper, rustNextConfig } from './client.ts';
 import { onlyTheHost, read, usage } from './sources.ts';
 
 const HOUR = 3_600_000;
 /** A first reading of a mailbox takes hours. After that a command hangs. */
 const MOST_MS = 6 * HOUR;
-interface Step { name: string; args: string[]; everyMs: number; when?: (dir: string) => boolean }
+interface Step { name: string; args: string[]; everyMs: number; when?: (dir: string, config: GBrainConfig) => boolean }
 const STEPS: Step[] = [
   { name: 'sync', args: ['sync'], everyMs: 0 },
+  // Once a day. One that failed is tried again later that day, not each hour: a disk without room stays so.
+  { name: 'backup', args: ['engine', 'backup'], everyMs: 6 * HOUR, when: (dir, config) => isDue(config, dir) },
   // Once it's turned on or was run by hand.
-  { name: 'chats', args: ['transcripts', 'archive', 'run'], everyMs: HOUR, when: dir => { const { off, timezone } = archiveState(dir); return off === false || off === undefined && timezone !== undefined; } },
+  { name: 'chats', args: ['transcripts', 'archive', 'run'], everyMs: HOUR, when: dir => savesByItself(archiveState(dir)) },
 ];
 export interface Went { at: string; ok: boolean; seconds: number; /** What it said when it failed. */ said?: string }
 const file = (dir: string) => join(dir, 'autopilot.json');
@@ -39,7 +42,8 @@ const HELP = `Usage: gbrain autopilot [--interval <seconds>]
        gbrain autopilot --status [--json] | pause [--reason <text>] | resume
 
 Keeps the brain up to date: every five minutes, or every --interval seconds, it runs \`gbrain sync\`, which takes in what is new in your
-folders and at Google and has it embedded. Once an hour it saves your chats, when \`gbrain transcripts archive on\` was run.
+folders and at Google and has it embedded. Once an hour it saves your chats, when \`gbrain transcripts archive on\` was run. Once a day it
+backs up the whole brain and keeps the last seven (\`gbrain engine backup --help\`).
 --install starts it with the machine. While it runs, the engine stays open, so questions don't wait for it. That takes about 0.2 GB of
 memory with 50,000 pages, and 2 to 3 GB with a million.
 
@@ -69,21 +73,23 @@ export async function runRustNextAutopilot(config: GBrainConfig, args: string[])
   // The command that runs is ended first, then the lock goes.
   registerSignalOwner('autopilot', () => stop.abort());
 
-  const run = async ({ name, args: command }: Step, before: Went | undefined): Promise<Went> => {
+  const run = async ({ name, args: command }: Step, before: Went | undefined): Promise<{ went: Went; line: string }> => {
     const started = Date.now();
     const runtime = /[/\\](bun|node)(\.exe)?$/.test(process.execPath) ? [process.argv[1]!] : [];
     const child = spawn(process.execPath, [...runtime, '--brain', 'host', ...command], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let said = '';
-    for (const out of [child.stdout, child.stderr]) out?.on('data', (part: Buffer) => { said = (said + part.toString()).slice(-4000); });
+    // Which of the two comes first changes from round to round. What went wrong is on stderr, and `gbrain doctor` shows how it begins.
+    const said = { err: '', out: '' };
+    const bothEnds = (text: string) => text.length > 8000 ? `${text.slice(0, 4000)}\n…\n${text.slice(-3900)}` : text;
+    child.stderr?.on('data', (part: Buffer) => { said.err = bothEnds(said.err + part.toString()); });
+    child.stdout?.on('data', (part: Buffer) => { said.out = bothEnds(said.out + part.toString()); });
     const kill = () => { child.kill('SIGTERM'); };
     stop.signal.addEventListener('abort', kill, { once: true });
     const alive = setInterval(beat, 60_000), tooLong = setTimeout(kill, MOST_MS);
     const code = await new Promise<number | string>(done => { child.on('error', e => done(e.message)); child.on('close', (n, signal) => done(n ?? signal ?? 'ended')); });
     clearInterval(alive); clearTimeout(tooLong); stop.signal.removeEventListener('abort', kill);
-    const went: Went = { at: new Date().toISOString(), ok: code === 0, seconds: Math.round((Date.now() - started) / 1000), ...(code === 0 ? {} : { said: said.trim() || String(code) }) };
+    const went: Went = { at: new Date().toISOString(), ok: code === 0, seconds: Math.round((Date.now() - started) / 1000), ...(code === 0 ? {} : { said: `${said.err.trim()}\n${said.out.trim()}`.trim() || String(code) }) };
     // The same trouble isn't written out again every five minutes.
-    if (!stop.signal.aborted) say(went.ok ? `${name}: done in ${went.seconds} s` : `${name}: failed (${code})${went.said === before?.said ? ', as before' : `\n${went.said}`}`);
-    return went;
+    return { went, line: went.ok ? `${name}: done in ${went.seconds} s` : `${name}: failed (${code})${went.said === before?.said ? ', as before' : `\n${went.said}`}` };
   };
 
   // Otherwise the engine would open the brain anew each round, and so would whoever asks between two.
@@ -97,10 +103,13 @@ export async function runRustNextAutopilot(config: GBrainConfig, args: string[])
     if (why === null) for (const step of STEPS) {
       const last = lastRounds(dir)[step.name];
       if (stop.signal.aborted || last && Date.now() - Date.parse(last.at) < step.everyMs) continue;
-      let went: Went | null;
-      try { went = step.when && !step.when(dir) ? null : await run(step, last); } catch (e) { went = { at: new Date().toISOString(), ok: false, seconds: 0, said: (e as Error).message }; say(`${step.name}: ${went.said}`); }
+      let ended: Awaited<ReturnType<typeof run>> | null;
+      try { ended = step.when && !step.when(dir, now!) ? null : await run(step, last); } catch (e) { const said = (e as Error).message; ended = { went: { at: new Date().toISOString(), ok: false, seconds: 0, said }, line: `${step.name}: ${said}` }; }
       await kept.again();
-      if (went && !stop.signal.aborted) atomicWriteFileSync(file(dir), `${JSON.stringify({ ...lastRounds(dir), [step.name]: went }, null, 1)}\n`, { mode: 0o600 });
+      if (!ended || stop.signal.aborted) continue;
+      atomicWriteFileSync(file(dir), `${JSON.stringify({ ...lastRounds(dir), [step.name]: ended.went }, null, 1)}\n`, { mode: 0o600 });
+      // Only now: whoever reads that line finds the round in the file.
+      say(ended.line);
     } else if (!paused) { kept.letGo(); say(`paused: ${why}`); }
     paused = why !== null;
     if (!stop.signal.aborted) await new Promise<void>(done => { const timer = setTimeout(done, every); stop.signal.addEventListener('abort', () => { clearTimeout(timer); done(); }, { once: true }); });

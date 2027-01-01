@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import postgres from '#postgres'
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
+import { freePortBelowEphemeralRange } from './helpers/free-port.ts';
 import { LEFT_OVERSIZED, runChatPastSizeLimit, SUMMARY_CANARY } from './helpers/openclaw-size-limit-host.ts';
 import { pumpText, waitForText } from './helpers/stream-text.ts';
 
@@ -196,7 +197,7 @@ describe.skipIf(!host)('pinned OpenClaw native context-engine startup', () => {
       expect(otherMessages).not.toContain('main-source-saved-page-canary');
 
       // #6316: a real host compaction (2026.9.x passes sessionTarget, no sessionFile) banks a segment.
-      const gatewayPort = 20_000 + Math.floor(Math.random() * 20_000);
+      const gatewayPort = await freePortBelowEphemeralRange();
       const config = JSON.parse(readFileSync(configPath, 'utf8'));
       writeFileSync(configPath, JSON.stringify({ ...config, gateway: { mode: 'local', port: gatewayPort, bind: 'loopback', auth: { mode: 'none' } } }));
       const gateway = Bun.spawn([host!, 'gateway', 'run'], { env, cwd: otherWorkspace, stdout: 'pipe', stderr: 'pipe' });

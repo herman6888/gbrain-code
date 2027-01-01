@@ -4,6 +4,7 @@
 //! whoever made it. The store follows what others commit, and is made again from the repositories and the small file beside it if it's gone.
 #![forbid(unsafe_code)]
 
+mod folders;
 mod moves;
 mod work;
 
@@ -40,7 +41,8 @@ pub struct Place {
     pub branch: String,
     #[serde(default)]
     pub push: Push,
-    /// Folders in it whose pages are saved and never go to Git, such as `raw/`.
+    /// Folders in it whose pages are saved and never go to Git, such as `raw/`, when the brain moved here. They count only while no `gbrain.yml` there says
+    /// it, because it's gone or can't be read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stay_out: Vec<String>,
     /// Files of pages that stay out of Git which another program wrote into the folder, by their hash. A page that goes to Git takes the place of its own.
@@ -637,9 +639,7 @@ impl Inner {
     fn state(&self, all: &AllWaiting, n: u64, w: &Waiting, go: &BTreeSet<String>) -> State {
         if let Some(why) = w.held {
             State::Held(why)
-        } else if !go.contains(&w.saving.source)
-            && beside::private(all, &w.saving.source).contains(&n)
-        {
+        } else if beside::kept_out(all, &w.saving.source, go).contains(&n) {
             State::Private
         } else {
             let s = self.source(&w.saving.source).ok();
@@ -865,7 +865,8 @@ impl Inner {
             })
     }
     /// Says for each file whether it's private with this save, or open from now on. Gives withdrawals that have to stay out of Git although the rest goes
-    /// there, as a save of their own. `old` has the newest texts of the files, and of a deleted one that comes back what it last said.
+    /// there, as a save of their own, with a forget's pages in a folder that is
+    /// kept out. `old` has the newest texts of the files, and of a deleted one that comes back what it last said.
     fn mark(
         &self,
         s: &Source,
@@ -874,15 +875,19 @@ impl Inner {
     ) -> Result<Option<Saving>> {
         let v = self.engine.store.snapshot()?;
         let at = self.followed(&it.source)?;
-        let all_go = self.for_private().contains(&it.source);
+        let go = self.for_private();
+        let all_go = go.contains(&it.source);
+        let folders = s.kept_out();
+        let access = self.engine.store.newest().access.clone();
         let mut withdrawn = Vec::new();
         for f in &mut it.save.files {
             let was = f.from.as_ref().unwrap_or(&f.path);
             // Whether it's in a save that waits and never goes to Git, and is there.
-            let waits = self.engine.look(|all| {
-                let private = beside::private(all, &it.source);
-                let newest = newest_save(all, &it.source, was).filter(|n| private.contains(&n.0));
-                newest.map(|n| n.2.is_some())
+            let (waits, was_open) = self.engine.look(|all| {
+                let out = beside::kept_out(all, &it.source, &go);
+                let newest = newest_save(all, &it.source, was).filter(|n| out.contains(&n.0));
+                let deleted_open = newest.filter(|(_, w, now)| now.is_none() && w.saving.beside.contains(was) && !w.saving.private.contains(was));
+                (newest.map(|n| n.2.is_some()), deleted_open.is_some())
             });
             let hidden = waits.is_some();
             if f.path.starts_with(FOLDER) {
@@ -931,6 +936,8 @@ impl Inner {
             let page =
                 (was_slug.as_ref()).map(|slug| v.unchecked().page_from(&it.source, slug, was));
             let page = page.transpose()?.flatten();
+            let slug = self.pages.slug(&f.path).filter(|_| f.bytes.is_some());
+            let is_closed = slug.is_some_and(|slug| access.is_closed(&it.source, &slug));
             // The store knows nothing of a file that is no page.
             let other = was_slug.is_none() && waits == Some(true);
             let is_there = page.is_some() || other;
@@ -946,39 +953,32 @@ impl Inner {
                     None => false,
                 };
             }
-            if says == Some(true) || is_private && says.is_none() {
+            if says == Some(true) || is_private && says.is_none() || is_closed {
                 // A store that is made again knows it only from the file.
-                if says.is_none() && f.bytes.is_some() {
+                if says != Some(true) && f.bytes.is_some() {
                     return refuse(format!(
                         "mark_missing: {} is private, and its text has to say so",
                         f.path
                     ));
                 }
                 it.private.push(f.path.clone());
+                it.beside.extend(folders.keeps(f).then(|| f.path.clone()));
                 continue;
             }
             let is_taken = f.from.is_some()
                 && self.engine.look(|all| {
-                    let private = beside::private(all, &it.source);
-                    newest_save(all, &it.source, &f.path).is_some_and(|n| private.contains(&n.0))
+                    let out = beside::kept_out(all, &it.source, &go);
+                    newest_save(all, &it.source, &f.path).is_some_and(|n| out.contains(&n.0))
                 });
             let is_open = page.as_ref().is_some_and(|p| !p.1.is_private());
-            // Its page is open and Git doesn't get it, or has another text of it on purpose. A change of it doesn't publish that.
-            let stays_out = match &page {
-                Some(_) => waits == Some(true) && is_open && !is_private,
-                None => {
-                    !hidden
-                        && s.place
-                            .stay_out
-                            .iter()
-                            .any(|folder| f.path.starts_with(folder))
-                }
-            };
-            if stays_out && f.bytes.is_some() && f.from.is_none() && !all_go {
+            // Its page is or was open and Git doesn't get it, or has another text of it on purpose. A change of it doesn't publish that.
+            let stays_out = !is_private && (waits == Some(true) && is_open || was_open && page.is_none());
+            let is_kept = folders.keeps(f) && !is_taken && (page.is_some() || !hidden);
+            if is_kept && !is_private || stays_out && f.bytes.is_some() && f.from.is_none() {
                 it.beside.push(f.path.clone());
                 continue;
             }
-            if waits == Some(false) && is_open && !all_go {
+            if waits == Some(false) && is_open {
                 return refuse(format!("changed_meanwhile: {was}"));
             }
             if f.bytes.is_some() && (hidden && !is_there || is_taken) {
@@ -996,7 +996,7 @@ impl Inner {
             {
                 claims.retain(|c| !t.private.contains(c));
             }
-            if !claims.is_empty() && !all_go {
+            if !claims.is_empty() && !all_go && !is_kept {
                 names.extend(f.from.clone());
                 let there = self.claims_in_git(s, &it.source, at.as_deref(), &names)?;
                 if claims.iter().any(|c| !there.contains(c)) {
@@ -1021,6 +1021,12 @@ impl Inner {
                     .zip(&there)
                     .find(|(_, b)| b.is_some())
                     .map(|(n, _)| n);
+                if stays_out && name.is_none() {
+                    // It's deleted, and Git never had it.
+                    it.beside.push(f.path.clone());
+                    continue;
+                }
+                it.beside.extend(is_kept.then(|| f.path.clone()));
                 // Git may have an edit since that the page doesn't have.
                 let from = self.engine.look(|all| made_from(all, &it.source, &names));
                 let from = from.or(at.clone().map(Base::Commit));
@@ -1033,19 +1039,23 @@ impl Inner {
         it.save.files.retain(|f| {
             f.bytes.is_some() || f.base != Base::Nothing || !it.opens.contains(&f.path)
         });
+        // A forget can change open pages in Git and some in a folder that is kept out of it. Those stay here, and Git hears of the rest.
+        let goes = |f: &File| !f.path.starts_with(FOLDER) && !it.beside.contains(&f.path);
+        let is_split = !it.beside.is_empty() && it.private.is_empty() && it.opens.is_empty() && !all_go && !withdrawn.is_empty() && it.save.files.iter().any(goes);
+        let kept = if is_split { std::mem::take(&mut it.beside) } else { Vec::new() };
         let on_private = !it.private.is_empty() || !it.beside.is_empty();
         let mut secret = Vec::new();
         for (path, w, hidden) in withdrawn {
-            let w = w.map(|w| self.is_secret(s, it, at.as_deref(), &w));
+            let w = w.map(|w| self.is_secret(s, it, at.as_deref(), &w, &kept));
             if on_private || hidden || w.transpose()?.unwrap_or(false) {
                 secret.push(path);
             }
         }
         if on_private || all_go || secret.len() == it.save.files.len() {
             it.private.extend(secret);
-        } else if !secret.is_empty() {
+        } else if !secret.is_empty() || !kept.is_empty() {
             let files = (it.save.files)
-                .extract_if(.., |f| secret.contains(&f.path))
+                .extract_if(.., |f| secret.contains(&f.path) || kept.contains(&f.path))
                 .collect();
             let save = Save {
                 id: format!("{}:private", it.save.id),
@@ -1055,36 +1065,49 @@ impl Inner {
             };
             return Ok(Some(Saving {
                 private: secret,
+                beside: kept,
                 ..Saving::new(&it.source, save)
             }));
         }
         Ok(None)
     }
     /// Whether a withdrawal says something that Git doesn't: it names a page, and a guess of the words can be tested on it. For a page that is in the same
-    /// save, that one says it.
-    fn is_secret(&self, s: &Source, it: &Saving, at: Option<&str>, w: &Withdrawal) -> Result<bool> {
+    /// save, that one says it, unless it's one of `kept`: Git doesn't get those, so another one has to.
+    fn is_secret(&self, s: &Source, it: &Saving, at: Option<&str>, w: &Withdrawal, kept: &[String]) -> Result<bool> {
         let v = self.engine.store.snapshot()?;
         let r = v.unchecked();
-        let is_here = |p: &Page| it.save.files.iter().any(|f| f.path == p.path);
+        let (folders, go) = (s.kept_out(), self.for_private());
+        // Git doesn't have the page, or another text of it: its folder is kept out, or was when the page came.
+        let is_out = |p: &Page| -> Result<bool> {
+            let waits = self.engine.look(|all| newest_save(all, &it.source, &p.path).is_some_and(|n| beside::kept_out(all, &it.source, &go).contains(&n.0)));
+            let there = || at.map(|at| s.repo.read_all(at, std::slice::from_ref(&p.path))).transpose();
+            Ok(waits || kept.contains(&p.path) || folders.has(&p.path) && there()?.is_none_or(|all| all[0].is_none()))
+        };
+        let is_here = |p: &Page| it.save.files.iter().any(|f| f.path == p.path) && !kept.contains(&p.path);
         let about = r
             .page_meant(&it.source, &w.subject, true)?
             .map_or(Ok(None), |p| r.get::<Page>(p, 0))?;
-        let mut secret = about.is_some_and(|p| p.is_private() && !is_here(&p))
-            || r.was_private(&it.source, &w.subject)?;
-        let mut is_known = w.visibility != "private";
+        let mut secret = r.was_private(&it.source, &w.subject)?;
+        if let Some(p) = about {
+            secret |= if p.is_private() { !is_here(&p) } else { is_out(&p)? };
+        }
+        let is_open = w.visibility != "private";
+        let (mut is_known, mut is_only_here) = (false, false);
         for (_, f) in r.facts_withdrawn_by(w)? {
             let Some(page) = r.get::<Page>(f.page, 0)? else {
                 continue;
             };
+            is_only_here |= is_out(&page)?;
             secret |= page.is_private() && !is_here(&page);
             // Somebody can say the same in the file for everybody.
             is_known = is_known
+                || is_open && f.in_file && is_here(&page)
                 || f.in_file
                     && self
                         .claims_in_git(s, &it.source, at, &[page.path])?
                         .contains(&f.text);
         }
-        Ok(secret || !is_known)
+        Ok(secret || !(is_known || is_open && !is_only_here))
     }
     /// Everything that Git's versions of these files claim.
     fn claims_in_git(

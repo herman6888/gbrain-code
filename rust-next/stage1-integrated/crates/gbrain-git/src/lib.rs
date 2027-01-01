@@ -7,6 +7,7 @@
 
 mod files;
 mod made;
+pub mod mirror;
 mod pass;
 mod repo;
 mod run;
@@ -196,6 +197,12 @@ pub fn is_plain(path: &str) -> bool {
 /// Everything that any program has written is on disk when this returns.
 pub fn to_disk() {
     rustix::fs::sync();
+}
+
+/// How many bytes can still be written to the disk that has this folder. Some disks don't say.
+pub fn free(dir: &std::path::Path) -> std::io::Result<Option<u64>> {
+    let disk = rustix::fs::statvfs(dir)?;
+    Ok((disk.f_blocks > 0).then(|| disk.f_bavail.saturating_mul(disk.f_frsize)))
 }
 
 /// SHA-256, in hex.

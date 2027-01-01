@@ -122,7 +122,7 @@ var init_config_switches = __esm(() => {
     "rules.session_start": ON_OFF,
     "search.use_chunk_fts": ON_OFF,
     ...plain("backup.check_enabled", "migrate.graduation", "push.allow_unverified_remote"),
-    ...plain("access.requester_scope_enforce", "agent.use_gateway_loop", "auto_chronicle", "auto_link", "auto_timeline", "autopilot.fanout_clamp_to_concurrency", "autopilot.git_pull", "autopilot.incremental_extract_include_frontmatter", "content_sanity.disabled", "content_sanity.junk_patterns_enabled", "content_sanity.prose_check_enabled", "context.hot_memory.session_only", "context.private_notes", "context.proactive_brief", "cycle.consolidate.enabled", "cycle.conversation_facts_backfill.require_parseable_flag", "cycle.extract_atoms.connector_pages", "cycle.extract_atoms.write_through", "cycle.grade_takes.auto_resolve.enabled", "cycle.lint.enabled", "cycle.lint_fix", "cycle.synthesize_concepts.write_through", "doctor.background_refresh", "dream.attribution_checks", "dream.propose_takes.attribution_rules", "dream.quote_verify", "dream.synthesize.attribution_rules", "dream.synthesize.link_manifest", "dream.synthesize.quote_verify", "dream.synthesize.summary_file_write", "dream.write_deferral.enabled", "embed.restamp.enabled", "embedding_disabled", "entity.name_variants", "entity.names_references", "entity.row_page_status", "entity_identity.union", "episodes.personal_default.enabled", "episodes.personal_default.project", "eval.capture", "eval.scrub_pii", "extraction.date_grounding", "facts.attribution", "facts.entity_inference", "facts.extraction_junk_filter", "facts.unbacked_entity_keys", "feedback.enabled", "feedback.implicit", "feedback.influence", "feedback.learn", "feedback.rating_prompt", "fences.normalize", "fences.repair.enabled", "generations.synthesis.retire_previous", "google.gmail.redact_credentials", "import.require_configured_root", "learning.note.push", "ledger.owner_only", "libraries.default_search", "line_grammar.allow_undeclared_types", "line_grammar.effective_ranges", "line_grammar.enabled", "link_resolution.cross_source", "link_resolution.global_basename", "loops.updates_require_reciprocity", "maintenance.auto", "mcp.allow_session_widen", "mcp.remote_auto_links", "memory.core.enabled", "memory.pressure.enabled", "memory_moment.bounded_response", "memory_moment.pre_action_check", "memory_moment.rule_resolution", "memory_moment.select_or_silent", "mentions.auto_link", "mentions.multiword_aliases", "mentions.newer_on_cards", "mentions.sibling_merge", "persistence.drift_classifier_shadow", "persistence.fast_import_ahead", "persistence.preadmit_cache", "persistence.preparation_deadlines", "persistence.refresh_barrier", "persistence.single_consumer", "persistence.single_write_group", "persistence.three_way_head_fence", "persistence.uncommitted_precheck", "planner.auto_analyze", "put_page.similar_pages", "schema.type_warnings", "search.adaptive_return", "search.autocut", "search.cache.enabled", "search.collapse", "search.contextual_retrieval_disabled", "search.demote_generated", "search.entity_anchoring", "search.evidence_date_header", "search.evidence_tail_trim", "search.evidence_titles", "search.fact_source_pages", "search.graph_signals", "search.intentWeighting", "search.keywordOrFallback", "search.keyword_phrase", "search.mcp_keyword_only", "search.qualified_aliases", "search.query_facts_arm", "search.query_facts_block", "search.rank_priors", "search.relational_orient_onehop", "search.relational_planner", "search.relational_retrieval", "search.saved_facts_supersede", "search.supersession_promote", "search.temporal_fact_reserve", "search.title_qualified", "search.track_retrieval", "search.vector_halfvec_index", "search.vector_legacy_guard", "serve.cli_socket", "serve.vector_prewarm", "shared_skills.migration.enabled", "skillopt.capture_enabled", "skillopt.models_strict", "sources.refresh_publish_diverged", "storage.git_lfs", "sync.bulk", "sync.federated_v2", "sync.foreground_priority", "sync.git_first_commit_dates", "sync.include_working_tree", "sync.job_drain", "sync.level_reuse", "sync.on_commit", "sync.origin_twins.auto_resolve", "sync.slug_conflicts.auto_remove", "sync.waive_batch", "sync.write_through", "think.quote_verify", "think.trajectory_enabled", "transcripts.archive.enabled", "transcripts.codex.include_guardian", "visibility.honor_aliases", "wanted_pages.enabled", "wanted_pages.remote", "write_gate.orphan_sweep", "writer.lint_on_put_page")
+    ...plain("access.requester_scope_enforce", "agent.use_gateway_loop", "auto_chronicle", "auto_link", "auto_timeline", "autopilot.fanout_clamp_to_concurrency", "autopilot.git_pull", "autopilot.incremental_extract_include_frontmatter", "backup.daily", "content_sanity.disabled", "content_sanity.junk_patterns_enabled", "content_sanity.prose_check_enabled", "context.hot_memory.session_only", "context.private_notes", "context.proactive_brief", "cycle.consolidate.enabled", "cycle.conversation_facts_backfill.require_parseable_flag", "cycle.extract_atoms.connector_pages", "cycle.extract_atoms.write_through", "cycle.grade_takes.auto_resolve.enabled", "cycle.lint.enabled", "cycle.lint_fix", "cycle.synthesize_concepts.write_through", "doctor.background_refresh", "dream.attribution_checks", "dream.propose_takes.attribution_rules", "dream.quote_verify", "dream.synthesize.attribution_rules", "dream.synthesize.link_manifest", "dream.synthesize.quote_verify", "dream.synthesize.summary_file_write", "dream.write_deferral.enabled", "embed.restamp.enabled", "embedding_disabled", "entity.name_variants", "entity.names_references", "entity.row_page_status", "entity_identity.union", "episodes.personal_default.enabled", "episodes.personal_default.project", "eval.capture", "eval.scrub_pii", "extraction.date_grounding", "facts.attribution", "facts.entity_inference", "facts.extraction_junk_filter", "facts.unbacked_entity_keys", "feedback.enabled", "feedback.implicit", "feedback.influence", "feedback.learn", "feedback.rating_prompt", "fences.normalize", "fences.repair.enabled", "generations.synthesis.retire_previous", "google.gmail.redact_credentials", "import.require_configured_root", "learning.note.push", "ledger.owner_only", "libraries.default_search", "line_grammar.allow_undeclared_types", "line_grammar.effective_ranges", "line_grammar.enabled", "link_resolution.cross_source", "link_resolution.global_basename", "loops.updates_require_reciprocity", "maintenance.auto", "mcp.allow_session_widen", "mcp.remote_auto_links", "memory.core.enabled", "memory.pressure.enabled", "memory_moment.bounded_response", "memory_moment.pre_action_check", "memory_moment.rule_resolution", "memory_moment.select_or_silent", "mentions.auto_link", "mentions.multiword_aliases", "mentions.newer_on_cards", "mentions.sibling_merge", "persistence.drift_classifier_shadow", "persistence.fast_import_ahead", "persistence.preadmit_cache", "persistence.preparation_deadlines", "persistence.refresh_barrier", "persistence.single_consumer", "persistence.single_write_group", "persistence.three_way_head_fence", "persistence.uncommitted_precheck", "planner.auto_analyze", "put_page.similar_pages", "schema.type_warnings", "search.adaptive_return", "search.autocut", "search.cache.enabled", "search.collapse", "search.contextual_retrieval_disabled", "search.demote_generated", "search.entity_anchoring", "search.evidence_date_header", "search.evidence_tail_trim", "search.evidence_titles", "search.fact_source_pages", "search.graph_signals", "search.intentWeighting", "search.keywordOrFallback", "search.keyword_phrase", "search.mcp_keyword_only", "search.qualified_aliases", "search.query_facts_arm", "search.query_facts_block", "search.rank_priors", "search.relational_orient_onehop", "search.relational_planner", "search.relational_retrieval", "search.saved_facts_supersede", "search.supersession_promote", "search.temporal_fact_reserve", "search.title_qualified", "search.track_retrieval", "search.vector_halfvec_index", "search.vector_legacy_guard", "serve.cli_socket", "serve.vector_prewarm", "shared_skills.migration.enabled", "skillopt.capture_enabled", "skillopt.models_strict", "sources.refresh_publish_diverged", "storage.git_lfs", "sync.bulk", "sync.federated_v2", "sync.foreground_priority", "sync.git_first_commit_dates", "sync.include_working_tree", "sync.job_drain", "sync.level_reuse", "sync.on_commit", "sync.origin_twins.auto_resolve", "sync.slug_conflicts.auto_remove", "sync.waive_batch", "sync.write_through", "think.quote_verify", "think.trajectory_enabled", "transcripts.archive.enabled", "transcripts.codex.include_guardian", "visibility.honor_aliases", "wanted_pages.enabled", "wanted_pages.remote", "write_gate.orphan_sweep", "writer.lint_on_put_page")
   };
   SWITCH_FAMILIES = [
     [/^connectors\.[^.]+\.auto_sync$/, {}],
@@ -3116,6 +3116,8 @@ function requireLoader() {
   const CHOMPING_CLIP = 1;
   const CHOMPING_STRIP = 2;
   const CHOMPING_KEEP = 3;
+  const MAX_SEQ_KEY_ITEMS = 20;
+  const MAX_SEQ_KEY_LENGTH = 256;
   const PATTERN_NON_PRINTABLE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x84\x86-\x9F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/;
   const PATTERN_NON_ASCII_LINE_BREAKS = /[\x85\u2028\u2029]/;
   const PATTERN_FLOW_INDICATORS = /[,\[\]{}]/;
@@ -3423,22 +3425,49 @@ function requireLoader() {
       }
     }
   }
-  function storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, valueNode, startLine, startLineStart, startPos) {
-    if (Array.isArray(keyNode)) {
-      keyNode = Array.prototype.slice.call(keyNode);
-      for (let index = 0, quantity = keyNode.length;index < quantity; index += 1) {
-        if (Array.isArray(keyNode[index])) {
-          throwError(state, "nested arrays are not supported inside keys");
+  function normalizeKey(key) {
+    if (Array.isArray(key)) {
+      let result = "";
+      for (let index = 0;index < key.length; index++) {
+        if (index === MAX_SEQ_KEY_ITEMS || result.length === MAX_SEQ_KEY_LENGTH)
+          return result + "...";
+        let item = key[index];
+        if (Array.isArray(item))
+          return null;
+        if (index > 0)
+          result += ",";
+        const remaining = MAX_SEQ_KEY_LENGTH - result.length;
+        if (item === null || item === undefined) {
+          item = "";
+        } else if (typeof item === "object") {
+          const cls = _class(item);
+          if (cls === "[object Object]")
+            item = "[object Object]";
+          else if (cls === "[object Uint8Array]")
+            item = "[Binary]";
         }
-        if (typeof keyNode === "object" && _class(keyNode[index]) === "[object Object]") {
-          keyNode[index] = "[object Object]";
-        }
+        const part = String(item);
+        if (part.length > remaining)
+          return result + part.slice(0, remaining) + "...";
+        result += part;
       }
+      return result;
     }
-    if (typeof keyNode === "object" && _class(keyNode) === "[object Object]") {
-      keyNode = "[object Object]";
+    if (typeof key === "object" && key !== null) {
+      const cls = _class(key);
+      if (cls === "[object Object]")
+        return "[object Object]";
+      if (cls === "[object Uint8Array]")
+        return null;
     }
-    keyNode = String(keyNode);
+    return String(key);
+  }
+  function storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, valueNode, startLine, startLineStart, startPos) {
+    const normalizedKey = normalizeKey(keyNode);
+    if (normalizedKey === null) {
+      throwError(state, Array.isArray(keyNode) ? "nested arrays are not supported inside keys" : "binary keys are not supported");
+    }
+    keyNode = normalizedKey;
     if (_result === null) {
       _result = {};
     }
@@ -6331,6 +6360,42 @@ var init_owner_only = __esm(() => {
 // src/core/search/meeting-timeline-access.ts
 var init_meeting_timeline_access = () => {};
 
+// src/core/mentions/versions.ts
+var MARKING_MENTION_VERSION = 9;
+
+// src/core/closed-mark.ts
+function unreadClosedSql(r, privateSources) {
+  const beside = besideSql(r.context);
+  const tells = (row) => `(${r.named} OR ${overlapsSql(rowTextSql(row), beside)})`;
+  return `(${r.before ? "" : `${MARKED_SINCE_SQL} IS NOT NULL AND `}EXISTS (SELECT 1 FROM pages cp WHERE cp.id = ${r.page} AND ${r.unread("cp")}
+    AND (EXISTS (SELECT 1 FROM facts cf WHERE cf.source_id = cp.source_id AND cf.source_markdown_slug = cp.slug AND ${closedFactSql(privateSources)} AND ${tells("cf.fact")})
+      OR EXISTS (SELECT 1 FROM takes ct WHERE ct.page_id = cp.id AND ${CLOSED_TAKE_SQL} AND ${tells("ct.claim")})))${r.before ? ` OR ${r.before(privateSources)}` : ""})`;
+}
+var CLOSED_MARKS_SQL = "'private_fact', 'closed_text'", wantedMarkSql = (alias) => `substring(${alias}.context FROM '^\\[(private_fact|closed_text)\\] ')`, LINKS_MARKED_SINCE_KEY = "_internal.links_marked_since", LINKS_MARKED_SINCE_SQL, MARKED_SINCE_SQL, besideSql = (context) => `regexp_replace(regexp_replace(lower(replace(${context}, '\\|', '|')), '^(markdown link|wikilink \\(basename match\\)): \\[(.*)\\]$', '\\2'), '^cited at ', '')`, rowTextSql = (text) => `btrim(lower(regexp_replace(${text}, '\\s+', ' ', 'g')))`, overlapsSql = (text, beside) => `(strpos(${text}, ${beside}) > 0 OR strpos(${beside}, left(${text}, 24)) > 0 OR strpos(${beside}, right(${text}, 24)) > 0)`, closedFactSql = (privateSources) => `cf.row_num IS NOT NULL AND (${privateSources.length ? `(cf.visibility <> 'world' AND cf.source_id NOT IN (${privateSources.map((id) => `'${id}'`).join(", ")}))` : `cf.visibility <> 'world'`} OR cf.expired_at IS NOT NULL)`, CLOSED_TAKE_SQL = `(ct.holder <> 'world' OR NOT ct.active)`, markOpenSql = (r) => `COALESCE(${r.mark}, '') NOT IN (${CLOSED_MARKS_SQL})`, bodyUnread = (page) => `(${page}.links_extracted_at < ${MARKED_SINCE_SQL} OR ${page}.links_extracted_at IS NULL AND ${MARKED_SINCE_SQL} IS NOT NULL)`, mentionsUnread = (page) => `(${MARKED_SINCE_SQL} IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM page_mention_state cs WHERE cs.page_id = ${page}.id AND cs.mention_version >= ${MARKING_MENTION_VERSION}))`, isBodyLink = (l) => `(${l}.link_source IS NULL OR ${l}.link_source IN ('markdown', 'wikilink-resolved'))`, isMention = (l) => `(${l}.link_source = 'mentions')`, isDatedLink = (l) => `(${l}.link_source = 'mcp-remote-mention')`, storedLink = (l) => ({
+  mark: `${l}.origin_field`,
+  context: `COALESCE(${l}.context, '')`,
+  page: `COALESCE(${l}.origin_page_id, ${l}.from_page_id)`,
+  unread: (page) => `CASE WHEN ${isBodyLink(l)} THEN ${bodyUnread(page)} WHEN ${isMention(l)} THEN ${mentionsUnread(page)}
+      WHEN ${isDatedLink(l)} THEN ${l}.created_at < ${MARKED_SINCE_SQL} ELSE false END`,
+  named: isMention(l)
+}), storedWanted = (w) => ({
+  mark: wantedMarkSql(w),
+  context: `${w}.context`,
+  page: `${w}.origin_page_id`,
+  unread: (page) => `(${w}.producer = 'body' AND ${bodyUnread(page)})`,
+  named: "false"
+}), JOINING_PAGE_SQL = "(SELECT id FROM pages WHERE source_id = $1 AND slug = $2)", SETTLE_LINKS_SQL;
+var init_closed_mark = __esm(() => {
+  LINKS_MARKED_SINCE_SQL = `(SELECT value::timestamptz FROM config WHERE key = '${LINKS_MARKED_SINCE_KEY}')`;
+  MARKED_SINCE_SQL = `(SELECT CASE WHEN COALESCE(max(value) FILTER (WHERE key = 'version'), '0')::integer < 365 THEN 'infinity'::timestamptz
+  ELSE max(value) FILTER (WHERE key = '${LINKS_MARKED_SINCE_KEY}')::timestamptz END FROM config WHERE key IN ('version', '${LINKS_MARKED_SINCE_KEY}'))`;
+  SETTLE_LINKS_SQL = `WITH wanted AS (UPDATE wanted_links w SET context = left('[closed_text] ' || w.context, 240)
+    WHERE w.origin_page_id = ${JOINING_PAGE_SQL} AND ${markOpenSql(storedWanted("w"))} AND ${unreadClosedSql(storedWanted("w"), [])})
+  UPDATE links l SET origin_field = 'closed_text'
+  WHERE (l.origin_page_id = ${JOINING_PAGE_SQL} OR l.origin_page_id IS NULL AND l.from_page_id = ${JOINING_PAGE_SQL}) AND ${markOpenSql(storedLink("l"))} AND ${unreadClosedSql(storedLink("l"), [])}`;
+});
+
 // src/core/search/private-visibility.ts
 import { AsyncLocalStorage as AsyncLocalStorage5 } from "node:async_hooks";
 function derivedPageSql(pageAlias) {
@@ -6484,14 +6549,17 @@ function privatePagesFilterForCaller(pageAlias) {
   return `(${callerAccessSql(pageAlias)} AND ${callerPrivacySql(pageAlias, privacyPartSql(pageAlias))})`;
 }
 function declaredLineagePrivateSql(p) {
+  const privatePage = (slug) => `pages declared_origin WHERE declared_origin.source_id = ${p}.source_id
+        AND declared_origin.slug = ${slug} AND declared_origin.frontmatter->>'visibility' = 'private'`;
   return `(CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') IN ('array', 'string') THEN EXISTS (
-    SELECT 1 FROM pages declared_origin
-    WHERE declared_origin.source_id = ${p}.source_id
-      AND declared_origin.frontmatter->>'visibility' = 'private'
-      AND declared_origin.slug = ANY(ARRAY(
-        SELECT regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
+    SELECT 1 FROM (SELECT ARRAY(SELECT regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
           CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') = 'array' THEN ${p}.frontmatter->'derived_from'
-            ELSE jsonb_build_array(${p}.frontmatter->'derived_from') END) AS declared(slug)))) ELSE false END)`;
+            ELSE jsonb_build_array(${p}.frontmatter->'derived_from') END) AS declared(slug)) AS slugs LIMIT 1) named
+    CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage("ANY(named.slugs)")}
+      UNION ALL SELECT 1 FROM slug_aliases renamed CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage("renamed.canonical_slug")} LIMIT 1) renamed_to
+        WHERE renamed.source_id = ${p}.source_id AND renamed.alias_slug = ANY(named.slugs) AND renamed.notes = 'rename'
+      UNION ALL SELECT 1 FROM slug_rename_history moved CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage("moved.new_slug")} LIMIT 1) moved_to
+        WHERE moved.source_id = ${p}.source_id AND moved.old_slug = ANY(named.slugs)) private_origin) ELSE false END)`;
 }
 function privateSnapshotFilterFragment(alias) {
   return `(COALESCE(${alias}.frontmatter->>'visibility', CASE WHEN ${derivedPageSql(alias)} THEN 'private' ELSE 'world' END) <> 'private'
@@ -6675,6 +6743,7 @@ var init_private_visibility = __esm(() => {
   init_provenance_slug_sql();
   init_config_values();
   init_meeting_timeline_access();
+  init_closed_mark();
   callerAccessStore = new AsyncLocalStorage5;
   PRIVACY_ALIASES = {
     access: ["private", "restricted", "confidential"],
@@ -7523,6 +7592,8 @@ var init_config = __esm(() => {
     "secrets.on_write",
     "backup.check_enabled",
     "backup.check_interval_days",
+    "backup.daily",
+    "backup.folder",
     "backup.remote_timeout_ms",
     "search.mode",
     "search.cache.enabled",
@@ -8331,7 +8402,6 @@ var EMBED_SKIP_KEY = "embed_skip", EMBED_SKIP_FILTER_FRAGMENT;
 var init_embed_skip = __esm(() => {
   EMBED_SKIP_FILTER_FRAGMENT = `NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? '${EMBED_SKIP_KEY}')`;
 });
-
 // src/core/page-size-policy.ts
 var PAGE_MAX_BYTES, PUSH_SCAN_MAX_FILE_BYTES, PAGE_INLINE_MAX_BYTES;
 var init_page_size_policy = __esm(() => {
@@ -12756,6 +12826,7 @@ var init_keys = __esm(() => {
 var COUNTED, WRITES, fingerprints, streamHashes;
 var init_state = __esm(() => {
   init_private_visibility();
+  init_closed_mark();
   init_page_size_policy();
   COUNTED = ["facts", "takes", "links", "link_transitions"];
   WRITES = COUNTED.map((table) => ["inserted", "updated", "deleted"].map((op) => `pg_stat_get_xact_tuples_${op}('${table}'::regclass)`).join(" + "));
@@ -12766,6 +12837,7 @@ var init_state = __esm(() => {
 // src/core/belief/subjects.ts
 var init_subjects = __esm(() => {
   init_keys();
+  init_closed_mark();
 });
 
 // src/core/belief/lifetimes.ts
@@ -13349,13 +13421,15 @@ function isSaidPassword(place, before, start, end) {
   if (/^[\s"'-]{0,24}value["']?\s?[:=]/i.test(before))
     before = `${place.previous} ${before.trimStart()}`;
   before = before.replace(NO_PASSWORD_RE, "");
-  if (NAMED_BEFORE_RE.test(before) || PASSWORD_AFTER_RE.test(after) || PASSWORD_OPTION_RE.test(before) || /\S[ \t]{1,4}-$/.test(before) && /^p/i.test(place.line.slice(start, end)))
+  if (NAMED_BEFORE_RE.test(before) || PASSWORD_AFTER_RE.test(after) || SUDO_AFTER_RE.test(after) || PASSWORD_OPTION_RE.test(before) || /\S[ \t]{1,4}-$/.test(before) && /^p/i.test(place.line.slice(start, end)))
     return 2;
   if (OPTION_RE.test(before) || WEAK_BEFORE_RE.test(before) || PAIR_BEFORE_RE.test(before) || isPasswordColumn(place, start))
     return 1;
   const opens = /^[\s"'`*_(<>\\[-]*$/.test(before);
   if (opens && NAMED_ABOVE_RE.test(place.above))
     return /^["'`*_)>\].,]*\s*$/.test(after) ? 2 : 1;
+  if (opens && place.headed && /^["'`*_)>\].,]*\s*$/.test(after))
+    return 1;
   const said = PASSWORD_WORD_RE.test(before) || opens && (PASSWORD_WORD_RE.test(place.above) || WEAK_ABOVE_RE.test(place.above));
   return said && (NEW_VALUE_RE.test(before) || !FOR_ADDRESS_RE.test(before)) ? 1 : 0;
 }
@@ -13365,7 +13439,7 @@ function loginAddresses(text, before = "") {
   const out = [];
   let [from, above, previous] = [0, before, ""];
   let table = [];
-  let continued = false;
+  let [continued, headed] = [false, false];
   for (const line of text.split(`
 `)) {
     const shown = line.trim();
@@ -13376,11 +13450,12 @@ function loginAddresses(text, before = "") {
         const escape = line[start - 1] === "\\" ? /^u[0-9a-f]{4}/i.exec(local)?.[0].length ?? 0 : 0;
         const lead = (continued ? "\\ " : "") + unescaped(line.slice(Math.max(0, start - BEFORE_CHARS), start + escape))[continued ? "trimStart" : "toString"]();
         const glued = isGluedLogin(lead, hit[0].slice(escape), line.slice(end, end + 8));
-        const said = glued ? 2 : isSaidPassword({ line, above, previous, table }, lead, start, end);
+        const said = glued ? 2 : isSaidPassword({ line, above, headed, previous, table }, lead, start, end);
         if (said)
           out.push({ start: from + start, end: from + end, sure: said === 2 });
       }
     continued = shown.endsWith("\\");
+    headed = !shown && HEADING_RE.test(above);
     if (!shown) {
       table = [];
       if (!/[:=：]["'`*_]{0,3}$/.test(above))
@@ -13419,7 +13494,7 @@ function loginSpans(text, sure = sureLogins([text]), before = "") {
   }
   return [...out.values()].sort((a, b) => a.start - b.start);
 }
-var ADDRESS_RE, BEFORE_CHARS, AFTER_CHARS, PASSWORD_WORD = "(?:pass(?:word|wd|code|phrase|wort)|pwd|kennwort|wachtwoord|contrase(?:ñ|n)a|mot de passe|senha|parola|has(?:ł|l)o|пароль|密码|密碼|口令|パスワード|비밀번호)", PASSWORD_WORD_RE, SOFT_WORD = "(?:pw|sshpass|passkey|basic[_-]?auth|creds?|credentials?|secret|token|(?:api|access|secret|private|license|encryption|master|signing|session|client|auth|service[ _-]?role|app|webhook|stripe|anon|deploy|pre-?shared)[ _-]?key|psk|masterauth)", HOLDER = "(?:owner|e-?mail|holder|contact|name|recipient|(?<!pass\\w{0,5}[_-]?)user(?!\\d))", inName = (word) => `(?:(?<![a-z])(?:db|pg|smtp|imap|mail|ftp|ssh|redis|mysql|postgres|auth|client|admin|root|user|app|bot|my|store|srcstore|deststore|keystore|truststore|key|bind|require|access|refresh|proxy|ldap|api|jwt|shared|webhook)?${word}|(?<=[a-z])(?-i:Pass|Pw|Pin|Secret|Token|(?:Api|Access|Secret|Private|License|Master)Key)|(?<=[A-Z])(?-i:PASS|PW|SECRET|TOKEN))` + `\\d{0,3}(?:[_-](?!${HOLDER})[\\w-]{1,30}|(?!${HOLDER})(?-i:(?<=[a-z])[A-Z]\\w{0,20}))?(?![a-z]|[_-]${HOLDER})`, WEAK_WORD, ANY_WORD, NO_PASSWORD_RE, WEAK_WORD_RE, WEAK_ABOVE_RE, NAMED_ABOVE_RE, VALUE_START = "[\\s\"'`*_(<\\\\]{0,12}(?:[^\\s,;&@\"'`]|(?<=\\w)'){0,64}$", NAMED_BEFORE_RE, WEAK_BEFORE_RE, PAIR_BEFORE_RE, PASSWORD_AFTER_RE, OPTION_RE, PASSWORD_OPTION_RE, GIVEN_LOGIN_RE, FOR_ADDRESS_RE, NEW_VALUE_RE, HOST = "(?:localhost|[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,8})(?::\\d{2,5})?", WHOLE_HOST_RE, PARAMETER_AFTER_HOST_RE, ENDED_LINK_RE, VALUE_OPENS_RE, GLUE_RES, unescaped = (text) => text.replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16))), asAbove = (line) => line.length <= 40 || /[:=：]["'`*_]{0,3}$/.test(line) ? line.slice(-BEFORE_CHARS) : "";
+var ADDRESS_RE, BEFORE_CHARS, AFTER_CHARS, PASSWORD_WORD = "(?:pass(?:word|wd|code|phrase|wort)|pwd|kennwort|wachtwoord|contrase(?:ñ|n)a|mot de passe|senha|parola|has(?:ł|l)o|пароль|密码|密碼|口令|パスワード|비밀번호)", PASSWORD_WORD_RE, SOFT_WORD = "(?:pw|sshpass|passkey|basic[_-]?auth|creds?|credentials?|secret|token|(?:api|access|secret|private|license|encryption|master|signing|session|client|auth|service[ _-]?role|app|webhook|stripe|anon|deploy|pre-?shared)[ _-]?key|psk|masterauth)", HOLDER = "(?:owner|e-?mail|holder|contact|name|recipient|(?<!pass\\w{0,5}[_-]?)user(?!\\d))", inName = (word) => `(?:(?<![a-z])(?:db|pg|smtp|imap|mail|ftp|ssh|redis|mysql|postgres|auth|client|admin|root|user|app|bot|my|store|srcstore|deststore|keystore|truststore|key|bind|require|access|refresh|proxy|ldap|api|jwt|shared|webhook)?${word}|(?<=[a-z])(?-i:Pass|Pw|Pin|Secret|Token|(?:Api|Access|Secret|Private|License|Master)Key)|(?<=[A-Z])(?-i:PASS|PW|SECRET|TOKEN))` + `\\d{0,3}(?:[_-](?!${HOLDER})[\\w-]{1,30}|(?!${HOLDER})(?-i:(?<=[a-z])[A-Z]\\w{0,20}))?(?![a-z]|[_-]${HOLDER})`, WEAK_WORD, ANY_WORD, NO_PASSWORD_RE, WEAK_WORD_RE, WEAK_ABOVE_RE, NAMED_ABOVE_RE, VALUE_START = "[\\s\"'`*_(<\\\\]{0,12}(?:[^\\s,;&@\"'`]|(?<=\\w)'){0,64}$", NAMED_BEFORE_RE, WEAK_BEFORE_RE, PAIR_BEFORE_RE, PASSWORD_AFTER_RE, SUDO_AFTER_RE, OPTION_RE, PASSWORD_OPTION_RE, GIVEN_LOGIN_RE, FOR_ADDRESS_RE, NEW_VALUE_RE, HOST = "(?:localhost|[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,8})(?::\\d{2,5})?", WHOLE_HOST_RE, PARAMETER_AFTER_HOST_RE, ENDED_LINK_RE, VALUE_OPENS_RE, GLUE_RES, unescaped = (text) => text.replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16))), HEADING_RE, asAbove = (line) => line.length <= 40 || /[:=：]["'`*_]{0,3}$/.test(line) ? line.slice(-BEFORE_CHARS) : "";
 var init_address_logins = __esm(() => {
   ADDRESS_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
   [BEFORE_CHARS, AFTER_CHARS] = [512, 128];
@@ -13433,7 +13508,8 @@ var init_address_logins = __esm(() => {
   NAMED_BEFORE_RE = new RegExp(anyCase(`(?:${PASSWORD_WORD}[\\w-]{0,30}|${WEAK_WORD})(?:\\s(?:for|of|with|on|in)\\s[^\\n]{1,60}?|\\s?\\([^()\\n]{1,40}\\))?["'\`*_\\\\)]{0,4}\\s{0,4}(?:[:=：|]|[-=]>|→|(?:is|was|are|ist)(?:\\snow)?\\s)${VALUE_START}` + `|${PASSWORD_WORD}\\s{1,4}["'\`][^\\s"'\`]{0,64}$|(?<![a-z])(?:identified by|bearer|authorization["']?\\s?[:=]\\s?["']?[\\w-]{1,20})\\s${VALUE_START}` + `|(?:<[\\w:.-]{0,30}?${ANY_WORD}(?:\\s[^<>\\n]{1,200})?>|\\s--?[\\w-]{0,20}${WEAK_WORD}\\s|(?:^|\\s)(?:requirepass|masterauth|bindpw)\\s|(?-i:(?:^|\\s)(?:ENV|ARG)|config(?:ure)? set)\\s\\S{0,60}?${ANY_WORD}\\s|(?:login|user)\\s\\S{1,64}\\s{1,4}password\\s|(?-i:[A-Z]_(?:AUTH|PAT)|(?:^|[\\s:])_auth|"(?:auth|pat)")["']?\\s?[:=]|[?&](?:key|auth)=)${VALUE_START}|(?:^|\\s)user\\s\\S{1,64}\\son\\s(?:\\S{1,40}\\s){0,6}>[^\\s@]{0,64}$` + `|(?:(?:name|key)["']?\\s?[:=]\\s?["']?[\\w.-]{0,60}?${ANY_WORD}["']?,?\\s{0,4}["']?value["']?\\s?[:=]|${ANY_WORD}["']?\\s(?:[^\\n]{0,60}\\s)?--(?:body|value)[\\s=])${VALUE_START}`));
   WEAK_BEFORE_RE = new RegExp(anyCase(`(?:${WEAK_WORD}\\s{0,4}(?:-(?!-[a-z])|–|—)|(?:${inName(SOFT_WORD)}|(?-i:_PASS))\\s(?!\\s{0,11}-))${VALUE_START}`));
   PAIR_BEFORE_RE = /(?<![a-z/.])(?:log[ -]?in|creds?|credentials?)(?![a-z])[^\n]{1,80}?\s?[/|]\s?["'`*_]{0,4}$/i;
-  PASSWORD_AFTER_RE = new RegExp(`^["'\`*_)>\\]]{0,4}\\s{0,4}(?:[(<←=-]{1,2}\\s{0,4}|(?:is|was|ist|es|est|as|als)\\s(?:[a-z]{1,12}\\s){0,3})(?:${PASSWORD_WORD}|(?:pw|pin)(?![a-z]))|^["']?\\s?\\|\\s?[^\\n]{1,80}?--(?:password-stdin|with-token)`, "i");
+  PASSWORD_AFTER_RE = new RegExp(`^["'\`*_)>\\]]{0,4}\\s{0,4}(?:[(<←=-]{1,2}\\s{0,4}|(?:is|was|ist|es|est|as|als)\\s(?:[a-z]{1,12}\\s){0,3})(?:${PASSWORD_WORD}|(?:pw|pin)(?![a-z]))|^["'\`*_]{0,3}\\s{1,4}\\((?:(?:the|my|your|our)\\s)?(?:(?:new|old|current)\\s)?${PASSWORD_WORD}\\)|^["']?\\s?\\|\\s?[^\\n]{1,80}?--(?:password-stdin|with-token)`, "i");
+  SUDO_AFTER_RE = /^["']?\s?\|\s?sudo\s(?:-\S{1,30}\s(?:[\w-]{1,30}\s)?){0,4}(?:-[A-RT-Za-z]{0,5}S[A-Za-z]{0,5}|--stdin)(?=\s|$)/;
   OPTION_RE = /\S[ \t]{1,4}-(?:[A-Za-z](?:[ \t]{1,4}["'`]?[^\s@{}"'`:/=]{0,16}|[^\sA-Za-z:/][^\s@{}"'`:/]{0,16}))?$/;
   PASSWORD_OPTION_RE = /\S[ \t]{1,4}-[pP](?:[ \t]{1,4}["'`]?|["'`][^\s/:]{0,32}|[^\sA-Za-z/:]{1,4})$/;
   GIVEN_LOGIN_RE = /(?:(?:^|\s)-{1,2}[A-Za-z][\w-]{0,30}[ \t]{1,4}|=(?!["'`]{0,2}(?:from|to|b?cc):)|proxy["']?\s{0,2}:\s{0,2})["'`]{0,2}(?!(?:mailto|serviceAccount):)[\w.-]{1,64}:["'`]?[^\s@:/,;&|"'`]{0,64}$/i;
@@ -13458,6 +13534,7 @@ var init_address_logins = __esm(() => {
     /[<>(){}[\]"'`*_~|,;.!?&#+=\\-]|[^\x00-\x7f\p{L}\p{N}]/uy,
     /@$/y
   ];
+  HEADING_RE = new RegExp(`^(?:#{1,6}\\s{1,4}[*_]{0,2}|[*_]{2})${PASSWORD_WORD}[*_#\\s]{0,6}$`, "i");
 });
 
 // src/core/skillpack/harvest-lint.ts
@@ -16493,6 +16570,80 @@ var init_volunteer = __esm(() => {
   VOLUNTEER_STATS_NOTE = 'approximate: "used" = pages.last_retrieved_at > volunteered_at. The 5-min ' + "last-retrieved throttle causes false negatives; unrelated reads of the same " + "page cause false positives.";
 });
 
+// src/core/database-target.ts
+import { createHash as createHash4 } from "node:crypto";
+function databaseTarget(databaseUrl, env = {}) {
+  let url;
+  try {
+    url = new URL(databaseUrl);
+  } catch {
+    url = null;
+  }
+  const host = url?.hostname || env.PGHOST || "";
+  if (!url || /,|%2c/i.test(host))
+    return { protocol: "unparsed", host: sha256([databaseUrl, ...["PGHOST", "PGPORT", "PGDATABASE", "PGUSERNAME", "PGUSER"].map((name) => env[name] ?? "")].join("\x00")), port: "", database: "", user: "", params: "" };
+  const params = Object.fromEntries([...url.searchParams].filter(([key]) => !DRIVER_URL_PARAMS.has(key)));
+  const byName = Object.entries(params).sort(([a], [b]) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  const user = decodeURIComponent(url.username) || env.PGUSERNAME || env.PGUSER || "";
+  return {
+    protocol: url.protocol === "postgres:" ? "postgresql:" : url.protocol,
+    host: /\/|%2f/i.test(host) ? host : host.toLowerCase(),
+    port: url.port || env.PGPORT || "5432",
+    database: url.pathname.length > 1 ? url.pathname : `/${env.PGDATABASE || user}`,
+    user,
+    params: new URLSearchParams(byName).toString()
+  };
+}
+function databaseIdentity(databaseUrl, env = {}) {
+  let target;
+  try {
+    target = databaseTarget(databaseUrl.trim(), env);
+  } catch {
+    return null;
+  }
+  if (target.protocol !== "postgresql:")
+    return null;
+  const params = new URLSearchParams(target.params);
+  params.delete("password");
+  return JSON.stringify([target.host || "localhost", POOLER_HOST.test(target.host) ? "pooler" : target.port, target.user, target.database, params.toString()]);
+}
+var DRIVER_URL_PARAMS, POOLER_HOST, sha256 = (value) => createHash4("sha256").update(value).digest("hex");
+var init_database_target = __esm(() => {
+  DRIVER_URL_PARAMS = new Set([
+    "prepare",
+    "application_name",
+    "connect_timeout",
+    "idle_timeout",
+    "max_lifetime",
+    "max",
+    "max_pipeline",
+    "transaction_pipeline",
+    "inflight_timeout",
+    "inflight_max",
+    "inflight_grace",
+    "backoff",
+    "keep_alive",
+    "debug",
+    "fetch_types",
+    "publications",
+    "sslnegotiation",
+    "target_session_attrs",
+    "pgbouncer",
+    "connection_limit",
+    "pool_timeout",
+    "ssl",
+    "sslmode",
+    "sslrootcert",
+    "ssl_min_protocol_version",
+    "channel_binding",
+    "allow_md5_auth",
+    "statement_timeout",
+    "lock_timeout",
+    "idle_in_transaction_session_timeout"
+  ]);
+  POOLER_HOST = /(^|\.)pooler\.supabase\.com$/i;
+});
+
 // gbrain-openclaw-slim-stub:native-lock
 function tryAcquireNativeLock() {
   return null;
@@ -16514,7 +16665,7 @@ function windowsPipeName(path) {
 }
 
 // src/core/context/ipc-path.ts
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 import { accessSync, chmodSync as chmodSync2, constants, lstatSync as lstatSync3, mkdirSync as mkdirSync2, realpathSync as realpathSync4 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { basename as basename4, dirname as dirname4, join as join10, resolve as resolve2, win32 } from "node:path";
@@ -16553,7 +16704,7 @@ function localIpcSocketPath(legacyPath) {
   if (Buffer.byteLength(canonical) <= UNIX_SOCKET_PATH_MAX_BYTES) {
     return Buffer.byteLength(legacyPath) <= UNIX_SOCKET_PATH_MAX_BYTES ? legacyPath : canonical;
   }
-  const digest = createHash4("sha256").update(canonical).digest("hex");
+  const digest = createHash5("sha256").update(canonical).digest("hex");
   const path = join10(systemRoot(), `gbi-${uid()}-${digest}`, "s");
   if (Buffer.byteLength(path) > UNIX_SOCKET_PATH_MAX_BYTES)
     throw new Error("Local IPC fallback exceeds the Unix socket path budget.");
@@ -16571,7 +16722,7 @@ function windowsLocalIpcSocketPath(legacyPath, profileDir, canonical) {
   if (!kind)
     return legacyPath;
   const dataDir = win32.dirname(canonical(legacyPath)).toLowerCase();
-  const key = createHash4("sha256").update(dataDir).digest("hex").slice(0, 12);
+  const key = createHash5("sha256").update(dataDir).digest("hex").slice(0, 12);
   return win32.join(profileDir, ".gbrain", "run", `${kind}-${key}.sock`);
 }
 function fallback(path) {
@@ -16665,6 +16816,7 @@ __export(exports_resolve_ipc, {
   CONTEXT_PACK_CLIENT_TIMEOUT_MS: () => CONTEXT_PACK_CLIENT_TIMEOUT_MS,
   CONTEXT_PACK_SERVER_BUDGET_MS: () => CONTEXT_PACK_SERVER_BUDGET_MS,
   CORE_ONLY_SERVER_BUDGET_MS: () => CORE_ONLY_SERVER_BUDGET_MS,
+  IPC_NAMINGS: () => IPC_NAMINGS,
   IPC_UNAVAILABLE: () => IPC_UNAVAILABLE,
   POLICY_HOOK_CLIENT_TIMEOUT_MS: () => POLICY_HOOK_CLIENT_TIMEOUT_MS,
   REMOTE_CONTEXT_PACK_CLIENT_TIMEOUT_MS: () => REMOTE_CONTEXT_PACK_CLIENT_TIMEOUT_MS,
@@ -16681,6 +16833,7 @@ __export(exports_resolve_ipc, {
   ensureIpcSecret: () => ensureIpcSecret,
   ensureIpcSecretForConfig: () => ensureIpcSecretForConfig,
   hookBudgetsForConfig: () => hookBudgetsForConfig,
+  hookIpcForConfig: () => hookIpcForConfig,
   hookResolveSocketForConfig: () => hookResolveSocketForConfig,
   ipcRunDir: () => ipcRunDir,
   ipcSecretPath: () => ipcSecretPath,
@@ -16705,7 +16858,7 @@ __export(exports_resolve_ipc, {
   startResolveIpcServer: () => startResolveIpcServer
 });
 import net from "node:net";
-import { createHash as createHash5, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash as createHash6, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   existsSync as existsSync10,
   unlinkSync,
@@ -16722,7 +16875,10 @@ function ipcRunDir() {
   return join11(configDir(), "run");
 }
 function hash12(value) {
-  return createHash5("sha256").update(value).digest("hex").slice(0, 12);
+  return createHash6("sha256").update(value).digest("hex").slice(0, 12);
+}
+function postgresKey(databaseUrl, naming) {
+  return hash12((naming === "database" ? databaseIdentity(databaseUrl, processEnv()) : null) ?? databaseUrl);
 }
 function isLoopbackHost(host) {
   const h = host.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
@@ -16805,7 +16961,7 @@ function validLocalIpcDataDir(cfg) {
     return null;
   return trimmed;
 }
-function resolveSocketPathForConfig(cfg, kind = "resolve", sourceId) {
+function resolveSocketPathForConfig(cfg, kind = "resolve", sourceId, naming = "database") {
   if (!cfg)
     return null;
   if (cfg.engine === "pglite") {
@@ -16814,23 +16970,40 @@ function resolveSocketPathForConfig(cfg, kind = "resolve", sourceId) {
   }
   if (cfg.engine === "postgres" && typeof cfg.database_url === "string" && cfg.database_url) {
     const sourceKey = kind !== "persistence" && sourceId ? `-${hash12(sourceId)}` : "";
-    return localIpcSocketPath(join11(ipcRunDir(), `${kind}-${hash12(cfg.database_url)}${sourceKey}.sock`));
+    return localIpcSocketPath(join11(ipcRunDir(), `${kind}-${postgresKey(cfg.database_url, naming)}${sourceKey}.sock`));
   }
   if (isRustNext(cfg) && cfg.database_path && kind === "resolve")
     return localIpcSocketPath(join11(ipcRunDir(), `resolve-${hash12(cfg.database_path)}.sock`));
   return null;
 }
-async function hookResolveSocketForConfig(cfg, sourceId, opts = {}) {
+async function hookIpcForConfig(cfg, sourceId, opts = {}) {
   const legacy = resolveSocketPathForConfig(cfg);
-  const keyed = resolveSocketPathForConfig(cfg, "resolve", sourceId || "default");
-  if (!legacy || !keyed || keyed === legacy)
-    return legacy;
-  if (await socketHasLiveListener(keyed))
-    return keyed;
-  const read = opts.delegation ? null : resolveSocketPathForConfig(cfg, "read", sourceId || "default");
-  return read && await socketHasLiveListener(read) ? read : legacy;
+  if (!legacy)
+    return null;
+  const secret = (naming) => readIpcSecretForConfig(cfg, naming);
+  if (cfg?.engine === "postgres") {
+    const source = sourceId || "default";
+    const tiers = [
+      (naming) => resolveSocketPathForConfig(cfg, "resolve", source, naming),
+      ...opts.delegation ? [] : [(naming) => resolveSocketPathForConfig(cfg, "read", source, naming)],
+      (naming) => resolveSocketPathForConfig(cfg, "resolve", undefined, naming)
+    ];
+    for (const tier of tiers) {
+      for (const naming of IPC_NAMINGS) {
+        const socket = tier(naming);
+        if (socket && await socketHasLiveListener(socket))
+          return { socket, secret: secret(naming) };
+      }
+    }
+  }
+  const own = secret("database");
+  const old = own ? null : secret("url-text");
+  return old ? { socket: resolveSocketPathForConfig(cfg, "resolve", undefined, "url-text") ?? legacy, secret: old } : { socket: legacy, secret: own };
 }
-function ipcSecretPathForConfig(cfg) {
+async function hookResolveSocketForConfig(cfg, sourceId, opts = {}) {
+  return (await hookIpcForConfig(cfg, sourceId, opts))?.socket ?? null;
+}
+function ipcSecretPathForConfig(cfg, naming = "database") {
   if (!cfg)
     return null;
   if (cfg.engine === "pglite") {
@@ -16838,20 +17011,20 @@ function ipcSecretPathForConfig(cfg) {
     return dir ? ipcSecretPath(dir) : null;
   }
   if (cfg.engine === "postgres" && typeof cfg.database_url === "string" && cfg.database_url) {
-    return join11(ipcRunDir(), `secret-${hash12(cfg.database_url)}`);
+    return join11(ipcRunDir(), `secret-${postgresKey(cfg.database_url, naming)}`);
   }
   if (isRustNext(cfg) && cfg.database_path)
     return join11(ipcRunDir(), `secret-${hash12(cfg.database_path)}`);
   return null;
 }
-function ensureIpcSecretForConfig(cfg) {
-  const p = ipcSecretPathForConfig(cfg);
+function ensureIpcSecretForConfig(cfg, naming = "database") {
+  const p = ipcSecretPathForConfig(cfg, naming);
   if (!p)
     return null;
   return ensureIpcSecretAtPath(p);
 }
-function readIpcSecretForConfig(cfg) {
-  const p = ipcSecretPathForConfig(cfg);
+function readIpcSecretForConfig(cfg, naming = "database") {
+  const p = ipcSecretPathForConfig(cfg, naming);
   if (!p)
     return null;
   try {
@@ -17355,13 +17528,15 @@ function probeSocketOwner(socketPath) {
     }
   });
 }
-var SOCK_NAME = ".gbrain-resolve.sock", SECRET_NAME = ".gbrain-ipc-secret", CLIENT_TIMEOUT_MS = 250, TURN_CONTEXT_CLIENT_TIMEOUT_MS = 600, TURN_CONTEXT_SERVER_BUDGET_MS = 400, REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS = 1200, REMOTE_TURN_CONTEXT_CLIENT_TIMEOUT_MS = 1500, CONTEXT_PACK_CLIENT_TIMEOUT_MS = 1000, CONTEXT_PACK_SERVER_BUDGET_MS = 600, CORE_ONLY_SERVER_BUDGET_MS = 2500, REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS = 1800, REMOTE_CONTEXT_PACK_CLIENT_TIMEOUT_MS = 2400, SYNC_START_CLIENT_TIMEOUT_MS = 1500, SYNC_STATUS_CLIENT_TIMEOUT_MS = 1000, SYNC_ABORT_CLIENT_TIMEOUT_MS = 1000, SWEEP_START_CLIENT_TIMEOUT_MS = 1500, SWEEP_STATUS_CLIENT_TIMEOUT_MS = 1000, POLICY_HOOK_CLIENT_TIMEOUT_MS = 2000, MAX_MSG_BYTES, IPC_UNAVAILABLE, processEnv = () => process.env;
+var SOCK_NAME = ".gbrain-resolve.sock", SECRET_NAME = ".gbrain-ipc-secret", CLIENT_TIMEOUT_MS = 250, TURN_CONTEXT_CLIENT_TIMEOUT_MS = 600, TURN_CONTEXT_SERVER_BUDGET_MS = 400, REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS = 1200, REMOTE_TURN_CONTEXT_CLIENT_TIMEOUT_MS = 1500, CONTEXT_PACK_CLIENT_TIMEOUT_MS = 1000, CONTEXT_PACK_SERVER_BUDGET_MS = 600, CORE_ONLY_SERVER_BUDGET_MS = 2500, REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS = 1800, REMOTE_CONTEXT_PACK_CLIENT_TIMEOUT_MS = 2400, SYNC_START_CLIENT_TIMEOUT_MS = 1500, SYNC_STATUS_CLIENT_TIMEOUT_MS = 1000, SYNC_ABORT_CLIENT_TIMEOUT_MS = 1000, SWEEP_START_CLIENT_TIMEOUT_MS = 1500, SWEEP_STATUS_CLIENT_TIMEOUT_MS = 1000, POLICY_HOOK_CLIENT_TIMEOUT_MS = 2000, MAX_MSG_BYTES, IPC_UNAVAILABLE, IPC_NAMINGS, processEnv = () => process.env;
 var init_resolve_ipc = __esm(() => {
+  init_database_target();
   init_config();
   init_pglite_path_inspect();
   init_ipc_path();
   MAX_MSG_BYTES = 256 * 1024;
   IPC_UNAVAILABLE = Symbol("ipc-unavailable");
+  IPC_NAMINGS = ["database", "url-text"];
 });
 
 // src/core/context/load-warning.ts
@@ -17876,7 +18051,7 @@ function assertHardenedGitArgs(args) {
   const allowed = ALLOWED_OPTIONS.get(sub);
   const end = args.findIndex((arg) => arg === "--" || arg === "--end-of-options");
   const options = args.slice(1, end < 0 ? undefined : end).filter((arg) => arg.startsWith("-"));
-  const ok = allowed !== undefined && options.every((arg) => allowed.has(arg)) && (REQUIRED_OPTIONS.get(sub) ?? []).every((arg) => options.includes(arg)) && (sub !== "log" || LOG_SHAPES.some((shape) => shape.every((arg) => options.includes(arg)) && options.every((arg) => shape.includes(arg))));
+  const ok = allowed !== undefined && (sub !== "symbolic-ref" || args.slice(1).join(" ") === "--quiet HEAD") && options.every((arg) => allowed.has(arg)) && (REQUIRED_OPTIONS.get(sub) ?? []).every((arg) => options.includes(arg)) && (sub !== "log" || LOG_SHAPES.some((shape) => shape.every((arg) => options.includes(arg)) && options.every((arg) => shape.includes(arg))));
   if (!ok)
     throw new Error(`hardened git refuses \`git ${args.slice(0, 2).join(" ")}\`: only filter-free plumbing may run in an untrusted checkout (see src/core/hardened-git.ts)`);
 }
@@ -17967,7 +18142,8 @@ var init_hardened_git = __esm(() => {
     ["rev-list", new Set(["-1", "--stdin", "--not"])],
     ["for-each-ref", new Set(["--format"])],
     ["config", new Set(["--no-includes", "--bool", "--get"])],
-    ["log", new Set(LOG_SHAPES.flat())]
+    ["log", new Set(LOG_SHAPES.flat())],
+    ["symbolic-ref", new Set(["--quiet"])]
   ]);
   REQUIRED_OPTIONS = new Map([
     ["hash-object", ["--no-filters"]],
@@ -17980,7 +18156,7 @@ var init_hardened_git = __esm(() => {
 });
 
 // src/core/persistence/root-registry.ts
-import { createHash as createHash6, randomUUID } from "node:crypto";
+import { createHash as createHash7, randomUUID } from "node:crypto";
 import { chmodSync as chmodSync4, closeSync, constants as constants2, existsSync as existsSync11, fstatSync, fsyncSync, lstatSync as lstatSync4, mkdirSync as mkdirSync4, openSync, readdirSync, readFileSync as readFileSync10, readSync, realpathSync as realpathSync5, renameSync as renameSync2, statSync as statSync3, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { basename as basename5, dirname as dirname7, isAbsolute as isAbsolute6, join as join12, posix as posix2, relative as relative3, resolve as resolve4, sep as sep4 } from "node:path";
 function registryDirectory() {
@@ -18071,7 +18247,7 @@ function managedRootMarkerFor(path) {
 function* coveringRootMarkers(path) {
   let current = canonicalFilesystemPath(path);
   for (;; ) {
-    const reservation = join12(dirname7(current), `.gbrain-owner-${createHash6("sha256").update(current).digest("hex")}.json`);
+    const reservation = join12(dirname7(current), `.gbrain-owner-${createHash7("sha256").update(current).digest("hex")}.json`);
     if (markerExists(reservation))
       yield { root: current, marker: reservation, kind: "reservation" };
     if (existsSync11(current) && statSync3(current).isDirectory()) {
@@ -18597,6 +18773,13 @@ __export(exports_source_resolver, {
 });
 import { existsSync as existsSync12, readFileSync as readFileSync11, lstatSync as lstatSync5 } from "fs";
 import { join as join13, dirname as dirname8, isAbsolute as isAbsolute8, resolve as resolve6, sep as sep6 } from "path";
+function pinnedSourceAdvice(id, tier) {
+  const restore = `If it was archived, \`gbrain sources restore ${id}\` brings it back.`;
+  if (tier === "brain_default") {
+    return `It is this brain's default source, set as sources.default. ${restore} Otherwise choose another with \`gbrain sources default\` and an id from \`gbrain sources list\`, or clear the setting with \`gbrain config unset sources.default\`.`;
+  }
+  return tier === "dotfile" ? `A ${DOTFILE} file in this folder or above it names it. ${restore} Otherwise change or delete that file.` : `This folder belongs to it. ${restore} Otherwise work from another folder.`;
+}
 function ambientSourceEnv(opts) {
   return Object.hasOwn(opts, "env") ? opts.env : process.env.GBRAIN_SOURCE;
 }
@@ -18683,7 +18866,7 @@ async function resolveSourceIdChain(engine, explicit, cwd, opts, seen = {}) {
   }
   const dotfile = opts.skipLocalSignals ? null : readDotfileWalk(cwd);
   if (dotfile) {
-    await assertSourceExists(engine, dotfile);
+    await assertSourceExists(engine, dotfile, "dotfile");
     return dotfile;
   }
   const defaultRead = engine.getConfig("sources.default");
@@ -18691,12 +18874,12 @@ async function resolveSourceIdChain(engine, explicit, cwd, opts, seen = {}) {
   const registered = seen.registered = await listRegisteredLocalPathSources(engine);
   const best = await resolveRegisteredPathMatch(registered, cwd);
   if (best) {
-    await assertSourceExists(engine, best.id);
+    await assertSourceExists(engine, best.id, "local_path");
     return best.id;
   }
   const globalDefault = await defaultRead;
   if (globalDefault && isValidSourceId(globalDefault)) {
-    await assertSourceExists(engine, globalDefault);
+    await assertSourceExists(engine, globalDefault, "brain_default");
     return globalDefault;
   }
   const soleNonDefault = await pickSoleNonDefaultSource(engine);
@@ -18892,12 +19075,16 @@ async function assessUnscopedDefaultWrite(engine, tier, mutating) {
     return { warning: null, assessed: false };
   return { warning: assessment.shouldGuard ? formatDefaultWriteWarning(assessment) : null, assessed: true };
 }
-async function assertSourceExists(engine, id) {
+async function assertSourceExists(engine, id, tier) {
   const routing = await syncDispatchRow(engine, id);
   const pending = routing ? undefined : requestSourceRows(engine);
   const request = pending && await pending;
   const rows = routing ? routing.id !== null && routing.archived === false ? [routing] : [] : request ? request.filter((row) => row.id === id && row.archived === false) : await engine.readSourceRow(id).then((row) => row && !row.archived ? [row] : []);
   if (rows.length === 0) {
+    if (tier) {
+      const advice = pinnedSourceAdvice(id, tier);
+      throw new SourceTargetError(`Source "${id}" not found or is archived. ${advice}`, advice);
+    }
     const nearest = await nearestSourceId(engine, id);
     throw new SourceTargetError(`Source "${id}" not found or is archived. Available active sources: ` + `run \`gbrain sources list\` to see registered sources, ` + `or create/restore "${id}" before retrying.${nearest ? ` Did you mean "${nearest}"?` : ""}`);
   }
@@ -18997,19 +19184,19 @@ async function resolveSourceWithTierChain(engine, explicit, cwd, opts) {
   }
   const dotfile = readDotfileWalk(cwd);
   if (dotfile) {
-    await assertSourceExists(engine, dotfile);
+    await assertSourceExists(engine, dotfile, "dotfile");
     return { source_id: dotfile, tier: "dotfile", detail: `.gbrain-source` };
   }
   const defaultRead = engine.getConfig("sources.default");
   defaultRead.catch(() => {});
   const best = await resolveRegisteredPathMatch(await listRegisteredLocalPathSources(engine), cwd);
   if (best) {
-    await assertSourceExists(engine, best.id);
+    await assertSourceExists(engine, best.id, "local_path");
     return { source_id: best.id, tier: "local_path", detail: best.path };
   }
   const globalDefault = await defaultRead;
   if (globalDefault && isValidSourceId(globalDefault)) {
-    await assertSourceExists(engine, globalDefault);
+    await assertSourceExists(engine, globalDefault, "brain_default");
     return { source_id: globalDefault, tier: "brain_default", detail: "sources.default config" };
   }
   const soleNonDefault = await pickSoleNonDefaultSource(engine);
@@ -19270,7 +19457,7 @@ async function assertCanonicalCheckoutForWrite(engine, op, params, sourceImplici
     throw nonCanonicalCheckoutError(op.cliHints?.name ?? op.name ?? "write", conflict, undefined, { sourceScopeViaEnv });
   }
 }
-var SourceTargetError, DOTFILE = ".gbrain-source", AUXILIARY_SKILL_SOURCE_KINDS, warnedStaleImplicitDefaults, GBRAIN_ALLOW_DEFAULT_WRITE_ENV = "GBRAIN_ALLOW_DEFAULT_WRITE", defaultWriteAssessments, SOURCE_TIER_NAMES, WRITE_SAFE_SOURCE_TIERS, sourcesQueryShape = null, __testing;
+var DOTFILE = ".gbrain-source", SourceTargetError, AUXILIARY_SKILL_SOURCE_KINDS, warnedStaleImplicitDefaults, GBRAIN_ALLOW_DEFAULT_WRITE_ENV = "GBRAIN_ALLOW_DEFAULT_WRITE", defaultWriteAssessments, SOURCE_TIER_NAMES, WRITE_SAFE_SOURCE_TIERS, sourcesQueryShape = null, __testing;
 var init_source_resolver = __esm(() => {
   init_sync_dispatch_read();
   init_config_snapshot();
@@ -19285,8 +19472,10 @@ var init_source_resolver = __esm(() => {
   init_sources();
   init_utils();
   SourceTargetError = class SourceTargetError extends Error {
-    constructor(message) {
+    pinned;
+    constructor(message, pinned) {
       super(message);
+      this.pinned = pinned;
       this.name = "SourceTargetError";
     }
   };
@@ -19467,6 +19656,10 @@ var init_query = __esm(() => {
 });
 
 // vendor/postgres/src/errors.js
+function markOfDatabase(error) {
+  error && typeof error === "object" && Object.isExtensible(error) && Object.defineProperty(error, ofDatabase, { value: true });
+  return error;
+}
 function connection(x, options, socket) {
   const { host, port } = socket || options;
   const error = Object.assign(new Error("write " + x + " " + (options.path || host + ":" + port)), {
@@ -19475,17 +19668,17 @@ function connection(x, options, socket) {
     address: options.path || host
   }, options.path ? {} : { port });
   Error.captureStackTrace(error, connection);
-  return error;
+  return markOfDatabase(error);
 }
 function postgres(x) {
   const error = new PostgresError(x);
   Error.captureStackTrace(error, postgres);
-  return error;
+  return markOfDatabase(error);
 }
 function generic(code, message) {
   const error = Object.assign(new Error(code + ": " + message), { code });
   Error.captureStackTrace(error, generic);
-  return error;
+  return markOfDatabase(error);
 }
 function notSupported(x) {
   const error = Object.assign(new Error(x + " (B) is not supported"), {
@@ -19493,9 +19686,9 @@ function notSupported(x) {
     name: x
   });
   Error.captureStackTrace(error, notSupported);
-  return error;
+  return markOfDatabase(error);
 }
-var PostgresError, Errors;
+var PostgresError, Errors, ofDatabase;
 var init_errors2 = __esm(() => {
   PostgresError = class PostgresError extends Error {
     constructor(x) {
@@ -19510,6 +19703,7 @@ var init_errors2 = __esm(() => {
     generic,
     notSupported
   };
+  ofDatabase = Symbol.for("gbrain.ofDatabase");
 });
 
 // vendor/postgres/src/types.js
@@ -19925,7 +20119,7 @@ import tls from "tls";
 import crypto from "crypto";
 import Stream from "stream";
 import { performance as performance2 } from "perf_hooks";
-function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose = noop, onstuck = noop, ondesync = noop } = {}) {
+function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose = noop, onstuck = noop, ondesync = noop, onunreachable = noop, onunsent = noop, onlive = noop, onanswered = noop } = {}) {
   const {
     sslnegotiation,
     ssl,
@@ -19949,19 +20143,22 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     backoff,
     target_session_attrs
   } = options;
-  const sent = queue_default(), id = uid2++, backend = { pid: null, secret: null }, idleTimer = timer(end, options.idle_timeout), lifeTimer = timer(end, options.max_lifetime), connectTimer = timer(connectTimedOut, options.connect_timeout), inflightTimer = budgetTimer("idle"), ageTimer = budgetTimer("age");
-  let socket = null, cancelMessage, cancelResolve, cancelReject, cancelError, errorResponse = null, result = new Result, incoming = Buffer.alloc(0), needsTypes = options.fetch_types, backendParameters = {}, statements = {}, statementId = Math.random().toString(36).slice(2), statementCount = 1, statementGeneration = planGeneration, closedTime = 0, remaining = 0, hostIndex = 0, retries = 0, length = 0, delay = 0, rows = 0, scram = null, hostSsl = ssl, nextWriteTimer = null, lastWritten = null, lastExecuted = null, deferredRetries = [], terminated = false, incomings = null, results = null, initial = null, ending = null, stream = null, chunk = null, ended = null, query = null, queryStart = 0, sentAlone = false, startupAt = 0, received = 0, localBudget = undefined, sessionBudget = undefined, recovering = null, final = null, inTransactionAfterSent = false;
+  const sent = queue_default(), id = uid2++, backend = { pid: null, secret: null }, idleTimer = timer(end, options.idle_timeout), lifeTimer = timer(end, options.max_lifetime), connectTimer = timer(connectTimedOut, options.connect_timeout), inflightTimer = budgetTimer("idle"), ageTimer = budgetTimer("age"), silenceTimer = timer(silent, options.silence_timeout);
+  let socket = null, cancelMessage, cancelResolve, cancelReject, cancelError, errorResponse = null, result = new Result, incoming = Buffer.alloc(0), needsTypes = options.fetch_types, backendParameters = {}, statements = {}, statementId = Math.random().toString(36).slice(2), statementCount = 1, statementGeneration = planGeneration, closedTime = 0, remaining = 0, hostIndex = 0, retries = 0, length = 0, delay = 0, rows = 0, scram = null, hostSsl = ssl, nextWriteTimer = null, lastWritten = null, lastExecuted = null, deferredRetries = [], terminated = false, incomings = null, results = null, initial = null, ending = null, stream = null, chunk = null, ended = null, query = null, queryStart = 0, sentAlone = false, startupAt = 0, dialedAt = 0, unreachable = null, received = 0, localBudget = undefined, sessionBudget = undefined, recovering = null, recoveryTold = false, final = null, inTransactionAfterSent = false;
   const connection = {
     queue: queues.closed,
     idleTimer,
     inflightSince: 0,
     inflightCap: 0,
+    live: false,
     get waiting() {
       return sent.length;
     },
-    connect(query) {
+    connect(query, now) {
       initial = query;
       retries = 0;
+      dialedAt = performance2.now();
+      now && (delay = 0);
       reconnect();
     },
     terminate,
@@ -20018,6 +20215,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       noteTransaction(q);
       lastWritten = q;
       lastExecuted = { string: q.string, strings: q.strings };
+      q.onsent && q.onsent();
       return write(toBuffer(q)) && !q.describeFirst && !q.cursorFn && sent.length < pipelineLimit() && mayPipeline;
     } catch (error) {
       q.retried = error;
@@ -20062,6 +20260,19 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     connection.inflightCap = query.inflightCaps.age;
     inflightTimer.start();
     ageTimer.start();
+    silenceTimer.start();
+  }
+  async function silent() {
+    const asked = query, since = received, { host, port } = socket || {}, declared = localBudget !== undefined ? localBudget : sessionBudget;
+    if (!asked || !port || options.socket || declared === 0 || declared > options.inflight_timeout * 1000)
+      return;
+    const answers = await answering(host, port);
+    if (query !== asked || received !== since || !socket)
+      return;
+    if (answers)
+      return silenceTimer.start();
+    onunreachable(Errors.connection("CONNECT_TIMEOUT", options, socket));
+    inflightTimedOut("unreachable");
   }
   function noteRoundTrip(ms) {
     options.shared.roundTrip = Math.min(options.shared.roundTrip || Infinity, ms);
@@ -20108,8 +20319,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       return;
     inflightTimer.cancel();
     ageTimer.cancel();
+    silenceTimer.cancel();
     const reason = kind === "age" && received > 0 ? "age" : "idle";
     const stuck = { age_ms: Math.round(performance2.now() - queryStart), queued: sent.length, statement: statementText(query), reason, budget_ms: query.inflightCaps ? query.inflightCaps[kind] : 0 };
+    if (kind === "unreachable")
+      stuck.reason = kind, stuck.budget_ms = options.silence_timeout * 1000;
     const s = socket;
     recovering = recovering || "stuck";
     error(Errors.connection("CONNECTION_STUCK", options, socket));
@@ -20237,6 +20451,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
   }
   function data(x) {
     query && (received += x.length, inflightTimer.start());
+    query && silenceTimer.start();
     if (incomings) {
       incomings.push(x);
       remaining -= x.length;
@@ -20314,6 +20529,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     }
   }
   function error(err) {
+    markOfDatabase(err);
     if (cancelMessage)
       cancelError = err;
     if (connection.queue === queues.connecting && options.host[retries + 1])
@@ -20325,14 +20541,20 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       queryError(deferredRetries.shift(), err);
   }
   function errored(err) {
+    markOfDatabase(err);
     if (cancelMessage)
       cancelError = err;
     stream && (stream.destroy(err), stream = null);
     query && queryError(query, err);
     initial && recovering && recoveryFailed(err);
-    initial && (queryError(initial, err), initial = null);
+    if (initial && !terminated)
+      err instanceof PostgresError && err.code !== "57P03" ? onanswered() : unreachable = err;
+    initial && (unreachable && onunsent(initial) || queryError(initial, err), initial = null);
   }
   function recoveryFailed(err) {
+    if (recoveryTold)
+      return;
+    recoveryTold = true;
     try {
       options.onrecoveryfailed && options.onrecoveryfailed({ connection: id, cause: recovering, code: String(err && err.code || "CONNECTION_ERROR") });
     } catch (_) {}
@@ -20373,6 +20595,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     ended && (ended(), ending = ended = null);
   }
   async function closed(hadError) {
+    connection.live = false;
     scram = null;
     incoming = Buffer.alloc(0);
     remaining = 0;
@@ -20387,6 +20610,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     connectTimer.cancel();
     inflightTimer.cancel();
     ageTimer.cancel();
+    silenceTimer.cancel();
     connection.inflightSince = connection.inflightCap = 0;
     localBudget = sessionBudget = undefined;
     socket.removeAllListeners();
@@ -20397,7 +20621,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       query && query !== initial && queryError(query, Errors.connection("CONNECTION_CLOSED", options, socket));
       query = results = errorResponse = null;
       retries++;
-      return reconnect();
+      if (performance2.now() - dialedAt < (options.connect_timeout || 30) * 1000 && retries < Math.max(3, options.host.length + 1))
+        return delay = 100 * retries, closedTime = performance2.now(), reconnect();
+      errored(Errors.connection("CONNECTION_CLOSED", options));
     }
     (query || sent.length) && (recovering = recovering || "closed");
     (query || sent.length || deferredRetries.length) && error(Errors.connection("CONNECTION_CLOSED", options, socket));
@@ -20407,7 +20633,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     closedTime = performance2.now();
     hadError && options.shared.retries++;
     delay = (typeof backoff === "function" ? backoff(options.shared.retries) : backoff) * 1000;
-    onclose(connection, Errors.connection("CONNECTION_CLOSED", options, socket));
+    const failed = unreachable;
+    unreachable = null;
+    onclose(connection, Errors.connection("CONNECTION_CLOSED", options, socket), failed);
   }
   function handle(xs, x = xs[0]) {
     if (!query && !initial && !stream && answersStatement(xs, x)) {
@@ -20432,6 +20660,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     error(Errors.connection("CONNECTION_DESYNC", options, socket));
     inflightTimer.cancel();
     ageTimer.cancel();
+    silenceTimer.cancel();
     query = null;
     connection.inflightSince = connection.inflightCap = 0;
     ondesync(connection, info);
@@ -20492,8 +20721,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     connectTimer.cancel();
     inflightTimer.cancel();
     ageTimer.cancel();
+    silenceTimer.cancel();
     if (initial) {
       noteRoundTrip(performance2.now() - startupAt);
+      connection.live = true;
+      onlive(initial);
       if (target_session_attrs) {
         if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
           return fetchState();
@@ -20504,6 +20736,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
         needsTypes = false;
         options.array_types.rows.forEach(([oid, typarray]) => addArrayType(oid, typarray));
       }
+      if (recovering) {
+        const cause = recovering;
+        recovering = null;
+        recoveryTold = false;
+        try {
+          options.onrecovered && options.onrecovered({ connection: id, cause });
+        } catch (_) {}
+      }
       if (needsTypes) {
         initial.reserve && (initial = null);
         return fetchArrayTypes();
@@ -20512,13 +20752,6 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       initial && !reserving && execute(initial);
       options.shared.retries = retries = 0;
       initial = null;
-      if (recovering) {
-        const cause = recovering;
-        recovering = null;
-        try {
-          options.onrecovered && options.onrecovered({ connection: id, cause });
-        } catch (_) {}
-      }
       if (!reserving && (query || terminated))
         return;
     }
@@ -20687,7 +20920,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     const finalWithoutProof = "c=" + state.cbindInput + ",r=" + res.r;
     const auth = state.clientFirstBare + "," + serverFirst + "," + finalWithoutProof;
     state.serverSignature = (await hmac(await hmac(saltedPassword, "Server Key"), auth)).toString("base64");
-    const payload = finalWithoutProof + ",p=" + xor(clientKey, Buffer.from(await hmac(await sha256(clientKey), auth))).toString("base64");
+    const payload = finalWithoutProof + ",p=" + xor(clientKey, Buffer.from(await hmac(await sha2562(clientKey), auth))).toString("base64");
     if (socket === peer && !peer.destroyed && scram === state)
       write(bytes_default().p().str(payload).end());
   }
@@ -21014,7 +21247,7 @@ function md5(x) {
 function hmac(key, x) {
   return crypto.createHmac("sha256", key).update(x).digest();
 }
-function sha256(x) {
+function sha2562(x) {
   return crypto.createHash("sha256").update(x).digest();
 }
 function xor(a, b) {
@@ -21066,6 +21299,31 @@ function timeoutMs(raw, parameters) {
   const unit = (m[2] || "ms").toLowerCase();
   return Math.round(+m[1] * { us: 0.001, ms: 1, s: 1000, min: 60000, h: 3600000, d: 86400000 }[unit]);
 }
+function answering(host, port) {
+  const key = host + ":" + port;
+  asking.has(key) || asking.set(key, ask().finally(() => asking.delete(key)));
+  return asking.get(key);
+  async function ask() {
+    for (let failed = 0;failed < 2; ) {
+      const start = performance2.now();
+      if (await once())
+        return true;
+      performance2.now() - start < ANSWER_TIMEOUT + 1000 && failed++;
+    }
+    return false;
+  }
+  function once() {
+    return new Promise((resolve) => {
+      const s = new net2.Socket, done = (x) => (clearTimeout(t), s.destroy(), resolve(x)), t = setTimeout(done, ANSWER_TIMEOUT, false);
+      let reached = false;
+      s.on("connect", () => (reached = true, s.write(SSLRequest)));
+      s.on("data", () => done(true));
+      s.on("error", () => done(reached));
+      s.on("close", () => done(reached));
+      s.connect(port, host);
+    });
+  }
+}
 function timer(fn, seconds) {
   seconds = typeof seconds === "function" ? seconds() : seconds;
   if (!seconds)
@@ -21085,7 +21343,7 @@ function timer(fn, seconds) {
     timer = null;
   }
 }
-var connection_default, uid2 = 1, Sync, Flush, SSLRequest, ExecuteUnnamed, DescribeUnnamed, Unbuildable, noop = () => {}, retryRoutines, planGeneration = 0, errorFields, budgetSyntax;
+var connection_default, uid2 = 1, Sync, Flush, SSLRequest, ExecuteUnnamed, DescribeUnnamed, Unbuildable, noop = () => {}, retryRoutines, planGeneration = 0, errorFields, budgetSyntax, asking, ANSWER_TIMEOUT = 4000;
 var init_connection = __esm(() => {
   init_types5();
   init_errors2();
@@ -21127,6 +21385,7 @@ var init_connection = __esm(() => {
   };
   budgetSyntax = /(?:^|;)\s*(begin|start\s+transaction|commit|end|abort|rollback(?!\s+(?:to|prepared)\b))\b|\bset\s+(local\s+|session\s+)?statement_timeout\s*(?:=|\bto\b)\s*('(?:[^']|'')*'|[^\s;)]+)|\breset\s+(?:statement_timeout|all)\b|\bdiscard\s+all\b|\bset_config\s*\(\s*'statement_timeout'\s*,\s*('(?:[^']|'')*'|\$\d+)\s*,\s*([^)\s]+)\s*\)/gi;
   Connection.statementTimeoutChanges = statementTimeoutChanges;
+  asking = new Map;
 });
 
 // vendor/postgres/src/subscribe.js
@@ -21398,8 +21657,9 @@ import fs from "fs";
 function Postgres(a, b) {
   const options = parseOptions(a, b), subscribe = options.no_subscribe || Subscribe(Postgres, { ...options });
   let ending = false;
-  const queries = WaitQueue(), connecting = queue_default(), reserved = queue_default(), closed = queue_default(), ended = queue_default(), open = queue_default(), busy = queue_default(), full = queue_default(), draining = queue_default(), queues = { connecting, reserved, closed, ended, open, busy, full };
-  const connections = [...Array(options.max)].map(() => connection_default(options, queues, { onopen, onend, onclose, onstuck, ondesync }));
+  const queries = WaitQueue(), connecting = queue_default(), reserved = queue_default(), closed = queue_default(), ended = queue_default(), open = queue_default(), busy = queue_default(), full = queue_default(), draining = queue_default(), queues = { connecting, reserved, closed, ended, open, busy, full }, outage = outageAt(options);
+  let reached = false, tried = false, outwaited = false, waitTimer = null, redial = null;
+  const connections = [...Array(options.max)].map(() => connection_default(options, queues, { onopen, onend, onclose, onstuck, ondesync, onunreachable, onunsent, onlive, onanswered }));
   const sql = Sql(handler);
   Object.defineProperty(sql, "pool", {
     enumerable: false,
@@ -21656,6 +21916,7 @@ function Postgres(a, b) {
     signal && signal.throwIfAborted();
     if (ending)
       throw Errors.connection("CONNECTION_ENDED", options, options);
+    const onsent = Postgres.onquery && Postgres.onquery();
     const sql = open.length ? claim(open.pop()) : await new Promise((resolve, reject) => {
       let settled = false;
       const query = {
@@ -21679,9 +21940,12 @@ function Postgres(a, b) {
       }
       if (signal)
         signal.addEventListener("abort", abort, { once: true });
+      if (outOfReach())
+        return awaitServer(query);
       queries.push(query);
       closed.length && connect(closed.shift(), query);
     });
+    onsent && onsent();
     if (signal && signal.aborted) {
       sql.release();
       signal.throwIfAborted();
@@ -21691,7 +21955,7 @@ function Postgres(a, b) {
       move(c, reserved);
       const reservation = own(c);
       reservation.release = true;
-      const sql = Sql(reservation.enqueue);
+      const sql = Sql((q) => reservation.enqueue(issued(q)));
       sql.release = reservation.releaseConnection;
       sql.discard = reservation.discard;
       sql.cancelAndDiscard = reservation.cancelAndDiscard;
@@ -21802,7 +22066,7 @@ function Postgres(a, b) {
             return opening.then(() => handler(q), q.reject);
           }
         }
-        reservation.enqueue(q);
+        reservation.enqueue(issued(q));
       }
     }
     function onexecute(c) {
@@ -21827,11 +22091,18 @@ function Postgres(a, b) {
       return array(Array.from(arguments));
     return new Parameter(x, type || (x.length ? inferType(x) || 25 : 0), options.shared.typeArrayMap);
   }
+  function issued(query) {
+    query.onsent = Postgres.onquery && Postgres.onquery();
+    return query;
+  }
   function handler(query) {
     if (ending)
       return query.reject(Errors.connection("CONNECTION_ENDED", options, options));
     if (query.cancelled)
       return;
+    issued(query);
+    if (outOfReach())
+      return awaitServer(query);
     if (open.length)
       return go(open.pop(), query);
     if (closed.length)
@@ -21840,6 +22111,61 @@ function Postgres(a, b) {
       return go(busy.shift(), query);
     queries.push(query);
     claimsConnection(query) || dispatch();
+  }
+  function awaitServer(query) {
+    const resting = outage.since === -Infinity && performance.now() - outage.at < OUTAGE_PAUSE;
+    if (connecting.length ? outwaited : !redial && (resting || !closed.length))
+      return refuse(query);
+    queries.push(query);
+    look(!young());
+  }
+  function look(atOnce) {
+    if (ending || !queries.length || connected())
+      return;
+    waitTimer = waitTimer || setTimeout(refuseWaiting, OUTAGE_WAIT);
+    if (redial || connecting.length || !closed.length)
+      return;
+    const rest = outage.error && !atOnce ? outage.at + OUTAGE_REDIAL - performance.now() : 0;
+    rest > 0 ? redial = setTimeout(() => (redial = null, look()), rest) : dial();
+  }
+  function dial() {
+    outwaited = false;
+    connect(closed.shift(), { reserve: () => {}, reject: () => {} }, true);
+  }
+  function stopLooking() {
+    clearTimeout(waitTimer);
+    clearTimeout(redial);
+    waitTimer = redial = null;
+  }
+  function young() {
+    return performance.now() - outage.since < OUTAGE_WAIT;
+  }
+  function outOfReach() {
+    return outage.error && !connected() && (reached || tried);
+  }
+  function connected() {
+    return connections.some((c) => c.live && c.queue !== ended);
+  }
+  function refuse(query) {
+    query.reject(outage.error ? markOfDatabase(Object.assign(new Error(outage.error.message), outage.error)) : Errors.connection("CONNECTION_ENDED", options));
+  }
+  function refuseWaiting() {
+    stopLooking();
+    if (connected() || !outage.error && !ending)
+      return look();
+    outwaited = connecting.length > 0;
+    while (queries.length)
+      refuse(queries.shift());
+  }
+  function onunreachable(error) {
+    outage.error = error;
+    outage.at = performance.now();
+    outage.since = -Infinity;
+    while (open.length) {
+      const c = open.peek();
+      move(c, ended);
+      c.terminate();
+    }
   }
   function dispatch() {
     for (let c;queries.statements && (c = pipelineTarget()); )
@@ -21885,6 +22211,10 @@ function Postgres(a, b) {
   async function end({ timeout = null } = {}) {
     if (ending)
       return ending;
+    if (timeout !== null && outage.error && !connected()) {
+      timeout = 0;
+      refuseWaiting();
+    }
     await 1;
     let timer;
     return ending = Promise.race([
@@ -21901,13 +22231,31 @@ function Postgres(a, b) {
       queries.shift().reject(Errors.connection("CONNECTION_DESTROYED", options));
     resolve();
   }
-  function connect(c, query) {
+  function connect(c, query, now) {
     move(c, connecting);
-    c.connect(query);
+    c.connect(query, now);
     return c;
   }
   function onend(c) {
     move(c, ended);
+  }
+  function onunsent(query) {
+    if (!reached || ending || connected())
+      return false;
+    query.reserve || queries.push(query);
+    return true;
+  }
+  function onlive(initial) {
+    stopLooking();
+    reached = true;
+    outwaited = false;
+    outage.error = null;
+    for (let more = queries.length - (initial.reserve ? 1 : 0);more-- > 0 && closed.length && !ending; )
+      dial();
+  }
+  function onanswered() {
+    stopLooking();
+    outage.error = null;
   }
   function onopen(c, released) {
     if (c.status && c.status !== 73 && (released || options.max !== 1))
@@ -21962,23 +22310,39 @@ function Postgres(a, b) {
     } catch (_) {}
     c.terminate();
   }
-  function onclose(c, e) {
+  function onclose(c, e, unreachable) {
     move(c, closed);
     const reservation = c.reserved;
     c.reserved = null;
     reservation && reservation.reject(e);
     c.onclose && (c.onclose(e), c.onclose = null);
     options.onclose && options.onclose(c.id);
+    const lost = unreachable && !connected();
+    if (lost) {
+      tried = true;
+      outage.error || (outage.since = unreachable.code === "CONNECT_TIMEOUT" ? -Infinity : performance.now());
+      outage.error = unreachable;
+      outage.at = performance.now();
+    }
     if (ending) {
       while (queries.length)
         queries.shift().reject(Errors.connection("CONNECTION_ENDED", options));
       return;
     }
+    if (lost && !connecting.length && !young())
+      return refuseWaiting();
+    if (outOfReach())
+      return look();
     if (queries.length) {
       const query = queries.peek();
       connect(c, query.reserve ? query : queries.shift());
     }
   }
+}
+function outageAt({ host, port, path, socket }) {
+  const key = path || host.map((x, i) => x + ":" + port[i]).join();
+  socket || outages.has(key) || outages.set(key, { error: null, at: 0, since: 0 });
+  return socket ? { error: null, at: 0, since: 0 } : outages.get(key);
 }
 function parseSecurityOptions(o, query, env) {
   const nonEmpty = (v) => v === "" ? undefined : v;
@@ -22033,7 +22397,7 @@ function parseOptions(a, b) {
     if (!sslrootcert_pem.includes("-----BEGIN CERTIFICATE-----"))
       throw new Error("sslrootcert must contain a PEM certificate");
   }
-  const ints = ["idle_timeout", "connect_timeout", "max_lifetime", "max_pipeline", "transaction_pipeline", "backoff", "keep_alive", "inflight_timeout", "inflight_max", "inflight_grace"];
+  const ints = ["idle_timeout", "connect_timeout", "max_lifetime", "max_pipeline", "transaction_pipeline", "backoff", "keep_alive", "inflight_timeout", "inflight_max", "inflight_grace", "silence_timeout"];
   const defaults = {
     max: globalThis.Cloudflare ? 3 : 10,
     sslnegotiation: null,
@@ -22045,6 +22409,7 @@ function parseOptions(a, b) {
     inflight_timeout: null,
     inflight_max: null,
     inflight_grace: null,
+    silence_timeout: null,
     backoff,
     keep_alive: 60,
     prepare: true,
@@ -22105,7 +22470,7 @@ function tsa(o, url, env) {
   throw new Error("target_session_attrs " + x + " is not supported");
 }
 function backoff(retries) {
-  return (0.5 + Math.random() / 2) * Math.min(3 ** retries / 100, 20);
+  return (0.5 + Math.random() / 2) * Math.min(3 ** retries / 100, 1);
 }
 function max_lifetime() {
   return 60 * (30 + Math.random() * 30);
@@ -22177,7 +22542,7 @@ function osUsername() {
     return process.env.USERNAME || process.env.USER || process.env.LOGNAME;
   }
 }
-var src_default, clientSecurityOptions, unsupportedSecurityOptions;
+var src_default, OUTAGE_REDIAL = 200, OUTAGE_PAUSE = 500, OUTAGE_WAIT = 2000, outages, clientSecurityOptions, unsupportedSecurityOptions;
 var init_src = __esm(() => {
   init_types5();
   init_connection();
@@ -22204,7 +22569,9 @@ var init_src = __esm(() => {
       serialize: (x) => x.toString()
     }
   });
+  Postgres.onquery = null;
   src_default = Postgres;
+  outages = new Map;
   clientSecurityOptions = new Set([
     "ssl",
     "sslmode",
@@ -23364,6 +23731,14 @@ var init_pg_address = __esm(() => {
   NAMES_A_PLACE = ["host", "hostname", "port", "path", "database", "db", "user", "username"];
 });
 
+// src/core/call-reach.ts
+import { AsyncLocalStorage as AsyncLocalStorage13 } from "node:async_hooks";
+var reach, OF_DATABASE;
+var init_call_reach = __esm(() => {
+  reach = new AsyncLocalStorage13;
+  OF_DATABASE = Symbol.for("gbrain.ofDatabase");
+});
+
 // src/core/pg-tls-roots.ts
 import tls2 from "node:tls";
 function getDefaultCaCerts() {
@@ -23532,6 +23907,7 @@ function withPgTls(url, given, env = processEnv2()) {
 var processEnv2 = () => process.env, GBRAIN_PG_TLS_META, label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", supabase, neon, AS_WRITTEN, NOT_A_TLS_REFUSAL, CERT_ERRORS;
 var init_pg_tls = __esm(() => {
   init_src();
+  init_call_reach();
   init_pg_address();
   init_pg_tls_roots();
   GBRAIN_PG_TLS_META = Symbol("GBRAIN_PG_TLS_META");
@@ -23584,7 +23960,7 @@ var init_cancellation = __esm(() => {
   init_configuration_error();
 });
 // src/core/request-signal.ts
-import { AsyncLocalStorage as AsyncLocalStorage13 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage14 } from "node:async_hooks";
 function throwIfRequestAborted() {
   const signal = store3.getStore();
   if (!signal?.aborted)
@@ -23594,11 +23970,11 @@ function throwIfRequestAborted() {
 }
 var store3;
 var init_request_signal = __esm(() => {
-  store3 = new AsyncLocalStorage13;
+  store3 = new AsyncLocalStorage14;
 });
 
 // src/core/search/connection-budget.ts
-import { AsyncLocalStorage as AsyncLocalStorage14 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage15 } from "node:async_hooks";
 async function holdSearchConnection(fn, signal) {
   const budget = budgets.getStore();
   if (!budget)
@@ -23636,8 +24012,8 @@ async function holdSearchConnection(fn, signal) {
 var budgets, urgency;
 var init_connection_budget = __esm(() => {
   init_request_signal();
-  budgets = new AsyncLocalStorage14;
-  urgency = new AsyncLocalStorage14;
+  budgets = new AsyncLocalStorage15;
+  urgency = new AsyncLocalStorage15;
 });
 
 // src/core/postgres-engine/bounded-statement.ts
@@ -24654,9 +25030,9 @@ __export(exports_brain_ref, {
   brainRefFor: () => brainRefFor,
   readBrainRef: () => readBrainRef
 });
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 function brainRefFor(brainId) {
-  return createHash9("sha256").update(`${DOMAIN}\x00${brainId}`).digest("hex").slice(0, 16);
+  return createHash10("sha256").update(`${DOMAIN}\x00${brainId}`).digest("hex").slice(0, 16);
 }
 async function readBrainRef(engine) {
   const id = await engine.readPersistenceBrainId();
@@ -24857,7 +25233,7 @@ var init_eval_capture_scrub = __esm(() => {
 });
 
 // src/core/context/sensitivity-scan.ts
-import { createHash as createHash10 } from "crypto";
+import { createHash as createHash11 } from "crypto";
 import { existsSync as existsSync15, readFileSync as readFileSync14 } from "fs";
 import { join as join16 } from "path";
 function loadAllowlistStrict(workspaceRoot) {
@@ -24897,7 +25273,7 @@ function loadSensitivityConfig(opts = {}) {
   return { allowlist, blocklistRe, patterns };
 }
 function fingerprintValue(value) {
-  const fullHex = createHash10("sha256").update(value).digest("hex");
+  const fullHex = createHash11("sha256").update(value).digest("hex");
   return { fingerprint: `sha256:${fullHex.slice(0, 16)}`, fullHex };
 }
 function pushUnlessAllowed(out, family, value, allowlist) {
@@ -25005,7 +25381,7 @@ __export(exports_core_memory, {
   toCorePage: () => toCorePage,
   validateCoreConfigValue: () => validateCoreConfigValue
 });
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 function isCoreFrontmatter(frontmatter) {
   return !!frontmatter && typeof frontmatter === "object" && frontmatter.always_load === true;
 }
@@ -25077,7 +25453,7 @@ function orderCorePages(pages) {
   return [...pages].sort((a, b) => (a.source_id === "default" ? 0 : 1) - (b.source_id === "default" ? 0 : 1) || a.source_id.localeCompare(b.source_id) || a.priority - b.priority || a.slug.localeCompare(b.slug));
 }
 function coreRevision(pages, maxChars) {
-  const h = createHash11("sha256");
+  const h = createHash12("sha256");
   h.update(`v${CORE_RENDER_VERSION}|${maxChars}`);
   for (const p of orderCorePages(pages))
     h.update(`
@@ -25323,12 +25699,12 @@ __export(exports_compiled_withdrawal_digest, {
   readCoreWithdrawalDigest: () => readCoreWithdrawalDigest,
   readWorldLedgerForConfirmation: () => readWorldLedgerForConfirmation
 });
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash13 } from "node:crypto";
 function compareUtf8Bytes(a, b) {
   return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 }
 function blockContentSha256(block) {
-  return `sha256:${createHash12("sha256").update(block, "utf8").digest("hex")}`;
+  return `sha256:${createHash13("sha256").update(block, "utf8").digest("hex")}`;
 }
 function dedupeWithdrawalRefs(refs) {
   const seen = new Map;
@@ -25341,7 +25717,7 @@ function dedupeWithdrawalRefs(refs) {
 }
 function computeCompiledWithdrawalDigest(rows) {
   const sorted = [...rows].sort((a, b) => compareUtf8Bytes(a.kind, b.kind) || compareUtf8Bytes(a.source_id, b.source_id) || compareUtf8Bytes(a.subject, b.subject) || compareUtf8Bytes(a.fact_hash, b.fact_hash));
-  const hash = createHash12("sha256");
+  const hash = createHash13("sha256");
   hash.update(COMPILED_WITHDRAWAL_FP_DOMAIN);
   for (const row of sorted) {
     for (const part of [row.kind, row.source_id, row.subject, row.fact_hash]) {
@@ -25356,7 +25732,7 @@ function computeCompiledWithdrawalDigest(rows) {
 }
 function computeCoreWithdrawalDigest(rows) {
   const sorted = [...rows].sort((a, b) => compareUtf8Bytes(a.kind, b.kind) || compareUtf8Bytes(a.source_id, b.source_id) || compareUtf8Bytes(a.subject, b.subject) || compareUtf8Bytes(a.fact_hash, b.fact_hash));
-  const hash = createHash12("sha256");
+  const hash = createHash13("sha256");
   hash.update(CORE_WITHDRAWAL_FP_DOMAIN);
   for (const row of sorted) {
     for (const part of [row.kind, row.source_id, row.subject, row.fact_hash]) {
@@ -25495,13 +25871,13 @@ function claimMatchesWithdrawalHashes(claim, hashes) {
   if (hashes.size === 0 || !claim)
     return false;
   const v1Text = claim.trim().toLowerCase().replace(/\s+/g, " ");
-  const v2Hash = createHash12("sha256").update(normalizeLoweredClaim(v1Text)).digest("hex");
+  const v2Hash = createHash13("sha256").update(normalizeLoweredClaim(v1Text)).digest("hex");
   if (hashes.has(v2Hash))
     return true;
-  const v1Hash = createHash12("sha256").update(v1Text).digest("hex");
+  const v1Hash = createHash13("sha256").update(v1Text).digest("hex");
   if (hashes.has(v1Hash))
     return true;
-  const rawHash = createHash12("sha256").update(claim).digest("hex");
+  const rawHash = createHash13("sha256").update(claim).digest("hex");
   return hashes.has(rawHash);
 }
 function activeWorldFenceClaims(text) {
@@ -26113,7 +26489,7 @@ var init_contract2 = __esm(() => {
 });
 
 // src/core/context/corpus-marks.ts
-import { createHash as createHash16, randomInt } from "node:crypto";
+import { createHash as createHash17, randomInt } from "node:crypto";
 import { constants as constants3, copyFileSync, lstatSync as lstatSync7, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync5, writeFileSync as writeFileSync7 } from "node:fs";
 function isOwnMark(path) {
   try {
@@ -26156,7 +26532,7 @@ function copyToFreeName(file, copy) {
 }
 function keepCopy(file, label) {
   const bytes = readFileSync16(file);
-  const stem = `${file}.${label}-${createHash16("sha256").update(bytes).digest("hex").slice(0, 12)}`;
+  const stem = `${file}.${label}-${createHash17("sha256").update(bytes).digest("hex").slice(0, 12)}`;
   for (let n = 1;; n++) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
     if (copyToFreeName(file, copy))
@@ -26583,7 +26959,7 @@ var init_claude_code_jsonl = __esm(() => {
 });
 
 // src/core/voice-ref/identity.ts
-import { createHash as createHash17 } from "node:crypto";
+import { createHash as createHash18 } from "node:crypto";
 function isVoiceRef(value) {
   return typeof value === "string" && VOICE_REF_RE.test(value);
 }
@@ -26699,7 +27075,7 @@ function makeVoiceRef(origin) {
     topic_id: parsed.topic_id ?? null,
     message_id: parsed.message_id
   });
-  return VOICE_REF_PREFIX + createHash17("sha256").update(canonical).digest("hex");
+  return VOICE_REF_PREFIX + createHash18("sha256").update(canonical).digest("hex");
 }
 function readCandidateOrigins(source) {
   const out = [];
@@ -27282,7 +27658,7 @@ var init_agent_noise_scrubber = __esm(() => {
 });
 
 // src/core/context/corpus-turns.ts
-import { createHash as createHash18 } from "node:crypto";
+import { createHash as createHash19 } from "node:crypto";
 function parseCorpusTurns(raw) {
   const starts = [];
   if (raw.startsWith(`[user]
@@ -27325,7 +27701,7 @@ function parseCorpusTurns(raw) {
     const rawBody = span.slice(header.length);
     const body = (role === "user" ? stripPastedContent(rawBody).text : rawBody).trim();
     const start = bytes(from);
-    turns.push({ role, start, end: bytes(to), sha256: sha2562(span.trimEnd()), header, body });
+    turns.push({ role, start, end: bytes(to), sha256: sha2563(span.trimEnd()), header, body });
   };
   const firstAt = starts.length ? starts[0].at : raw.length;
   if (firstAt > 0) {
@@ -27338,7 +27714,7 @@ function parseCorpusTurns(raw) {
   }
   return turns;
 }
-var sha2562 = (text) => createHash18("sha256").update(text).digest("hex");
+var sha2563 = (text) => createHash19("sha256").update(text).digest("hex");
 var init_corpus_turns = __esm(() => {
   init_pasted_content();
 });
@@ -27415,7 +27791,7 @@ __export(exports_corpus_segments, {
   writeSegment: () => writeSegment,
   writebackOffSidecarJson: () => writebackOffSidecarJson
 });
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync6, statSync as statSync7 } from "node:fs";
 import { basename as basename7, join as join20 } from "node:path";
 function safeIdComponent(id) {
@@ -27423,7 +27799,7 @@ function safeIdComponent(id) {
   return s && !/^\.+$/.test(s) ? s : "unknown";
 }
 function segmentHash(text) {
-  return createHash19("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
+  return createHash20("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
 }
 function isCorpusSourceStamp(stamp) {
   return typeof stamp === "string" && (stamp === CORPUS_UNRESOLVED_STAMP || SOURCE_STAMP_RE.test(stamp));
@@ -27624,7 +28000,7 @@ function readOpenclawEventsTail(events, opts = {}) {
 }
 function openclawEventKey(entry) {
   const { id, timestamp } = entry;
-  return typeof id === "string" && id ? createHash19("sha256").update(JSON.stringify([id, timestamp ?? null])).digest("hex").slice(0, 16) : null;
+  return typeof id === "string" && id ? createHash20("sha256").update(JSON.stringify([id, timestamp ?? null])).digest("hex").slice(0, 16) : null;
 }
 function mapOpenclawEntries(entries, library) {
   const turns = [];
@@ -28476,7 +28852,7 @@ var init_corpus_source = __esm(() => {
 });
 
 // src/core/context/seat.ts
-import { createHash as createHash20 } from "node:crypto";
+import { createHash as createHash21 } from "node:crypto";
 import { readFileSync as readFileSync21, realpathSync as realpathSync8 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { basename as basename10, dirname as dirname13, join as join23, resolve as resolve9 } from "node:path";
@@ -28517,7 +28893,7 @@ function homeSeat(dir) {
   } catch {
     real = resolve9(dir);
   }
-  return `home-${createHash20("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
+  return `home-${createHash21("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
 }
 function resolveSeat(opts) {
   const raw = opts.env.GBRAIN_SEAT;
@@ -28576,7 +28952,7 @@ var init_seat = __esm(() => {
 });
 
 // src/core/context/hook-heartbeat.ts
-import { createHash as createHash21 } from "node:crypto";
+import { createHash as createHash22 } from "node:crypto";
 import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync6, constants as constants5, mkdirSync as mkdirSync12, openSync as openSync6, readFileSync as readFileSync22, readSync as readSync6, renameSync as renameSync6, rmSync as rmSync8, statSync as statSync10, writeFileSync as writeFileSync9 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { delimiter, join as join24 } from "node:path";
@@ -28797,7 +29173,7 @@ async function lastReceiptMatches(sessionId, contentHash) {
   return false;
 }
 function memorableDisclosureSha256() {
-  return createHash21("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
+  return createHash22("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
 }
 async function readMemorableConsent() {
   try {
@@ -29518,7 +29894,7 @@ __export(exports_capture_consent, {
   gateCorpusFile: () => gateCorpusFile,
   recordCaptureIfOff: () => recordCaptureIfOff
 });
-import { createHash as createHash22 } from "node:crypto";
+import { createHash as createHash23 } from "node:crypto";
 import { readFileSync as readFileSync23, readdirSync as readdirSync7, realpathSync as realpathSync9 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename as basename11, dirname as dirname14, join as join25 } from "node:path";
@@ -29528,7 +29904,7 @@ function brainIdentity() {
   try {
     resolved = realpathSync9(dir);
   } catch {}
-  return createHash22("sha256").update(resolved).digest("hex").slice(0, 24);
+  return createHash23("sha256").update(resolved).digest("hex").slice(0, 24);
 }
 function readRecord(path) {
   let raw;
@@ -29582,7 +29958,7 @@ function recordCaptureIfOff(cfg, file, text, source, said = []) {
   const brain = brainIdentity();
   const path = captureOffRecordPath(file, brain);
   const saved = parseCorpusTurns(text).map((t) => t.sha256);
-  const spoken = said.map((t) => createHash22("sha256").update(toCorpusText([t]).trimEnd()).digest("hex"));
+  const spoken = said.map((t) => createHash23("sha256").update(toCorpusText([t]).trimEnd()).digest("hex"));
   let captured = [...saved, ...spoken];
   if (!fileCaptureIsOff(cfg)) {
     const off = sessionOffTurns(file, brain);
@@ -29671,7 +30047,7 @@ import { join as join26 } from "path";
 init_config();
 init_reflex();
 init_resolve_ipc();
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync6, readdirSync as readdirSync2, readFileSync as readFileSync12, rmSync as rmSync2, statSync as statSync4, utimesSync, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join15 } from "node:path";
 
@@ -29760,12 +30136,12 @@ async function readLibraryAccessDigests(exec) {
 }
 
 // src/core/libraries/access-stamp.ts
-import { createHash as createHash7, randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash8, randomBytes as randomBytes2 } from "node:crypto";
 var NONCE_CHARS = 8;
 var HASH_CHARS = 12;
 var accessDigestsFor = (access, slug) => [...new Set(["", slug].flatMap((scope) => Object.hasOwn(access, scope) ? access[scope] : []))];
 function libraryAccessStamp(access, slug, nonce = randomBytes2(NONCE_CHARS / 2).toString("hex")) {
-  return nonce + createHash7("sha256").update(`${nonce} ${accessDigestsFor(access, slug).sort().join(" ")}`).digest("hex").slice(0, HASH_CHARS);
+  return nonce + createHash8("sha256").update(`${nonce} ${accessDigestsFor(access, slug).sort().join(" ")}`).digest("hex").slice(0, HASH_CHARS);
 }
 var isAccessStamp = (entry) => entry.length === NONCE_CHARS + HASH_CHARS;
 var accessStampHolds = (stamp, access, slug) => libraryAccessStamp(access, slug, stamp.slice(0, NONCE_CHARS)) === stamp;
@@ -30146,8 +30522,7 @@ async function readLibrarySlugsForHost({ access } = { access: false }) {
     const cfg = loadConfig();
     const member = process.env.GBRAIN_ENFORCED_MEMBER;
     const enforced = member === undefined ? {} : { enforcedMember: member };
-    const secret = readIpcSecretForConfig(cfg);
-    const socket = secret ? await hookResolveSocketForConfig(cfg, process.env.GBRAIN_SOURCE) : null;
+    const { socket, secret } = await hookIpcForConfig(cfg, process.env.GBRAIN_SOURCE) ?? {};
     if (secret && socket) {
       const res = await requestContextPack(socket, { secret, librarySlugsOnly: true, ...access ? { libraryAccess: true } : {}, ...enforced });
       if (res !== IPC_UNAVAILABLE && "ok" in res && res.ok && res.block?.librarySlugs)
@@ -30177,7 +30552,7 @@ function createLibraryPromptGate(deps = {}) {
   const readSlugs = deps.readSlugs ?? readLibrarySlugsForHost;
   const dir = deps.dir ?? (() => gbrainPath("library-sessions"));
   const now = deps.now ?? Date.now;
-  const sessionDir = (sessionId) => join15(dir(), createHash8("sha256").update(sessionId).digest("hex").slice(0, 32));
+  const sessionDir = (sessionId) => join15(dir(), createHash9("sha256").update(sessionId).digest("hex").slice(0, 32));
   const seenHere = new Map;
   const save = (sessionId, slug, fact, at) => {
     const name = `${slug}.${fact}.${at === null ? "unknown" : Math.max(0, Math.floor(at))}`;
@@ -31012,7 +31387,7 @@ init_envelope_markers();
 init_session_mark();
 
 // src/core/context/folding-format.ts
-import { createHash as createHash13 } from "node:crypto";
+import { createHash as createHash14 } from "node:crypto";
 import { isAbsolute as isAbsolute9 } from "node:path";
 var FOLD_INDEX_VERSION = 1;
 var FOLD_ID_RE = /^f([1-9]\d{0,7})$/;
@@ -31074,7 +31449,7 @@ function foldingOptionsFromPluginConfig(pluginConfig) {
   return hasAny ? out : undefined;
 }
 function shortHash(value, len = 12) {
-  return createHash13("sha256").update(value).digest("hex").slice(0, len);
+  return createHash14("sha256").update(value).digest("hex").slice(0, len);
 }
 function contentKey(callKey, bodyHash) {
   return `${callKey}\x00${bodyHash}`;
@@ -33072,7 +33447,7 @@ function classifyCompactOwnerScope(opts) {
 
 // src/core/context/turn-tail.ts
 init_config();
-import { createHash as createHash14 } from "node:crypto";
+import { createHash as createHash15 } from "node:crypto";
 
 // src/core/context/withdrawal-version.ts
 var withdrawalVersion = 0;
@@ -33529,9 +33904,9 @@ class TurnMemory {
 function deriveTurnMemoryBrainPartition(params) {
   const cfg = params.config;
   const engineTag = typeof cfg?.engine === "string" && cfg.engine ? cfg.engine : "auto";
-  const target = cfg?.database_path ? `${engineTag}:path:${cfg.database_path}` : cfg?.database_url ? `${engineTag}:url:${createHash14("sha256").update(cfg.database_url).digest("hex").slice(0, 16)}` : "unconfigured";
-  const brainHash = createHash14("sha256").update(target).digest("hex").slice(0, 16);
-  const wsHash = createHash14("sha256").update(params.workspaceDir).digest("hex").slice(0, 16);
+  const target = cfg?.database_path ? `${engineTag}:path:${cfg.database_path}` : cfg?.database_url ? `${engineTag}:url:${createHash15("sha256").update(cfg.database_url).digest("hex").slice(0, 16)}` : "unconfigured";
+  const brainHash = createHash15("sha256").update(target).digest("hex").slice(0, 16);
+  const wsHash = createHash15("sha256").update(params.workspaceDir).digest("hex").slice(0, 16);
   const id = params.coreIdentity;
   if (typeof id === "string" && id.startsWith("v2/")) {
     const brainMatch = id.match(/(?:^|\/)brain=([^/]+)/);
@@ -33553,7 +33928,7 @@ function buildPromptSignature(raw) {
   if (!normalized)
     return null;
   return {
-    hash: createHash14("sha256").update(normalized).digest("hex"),
+    hash: createHash15("sha256").update(normalized).digest("hex"),
     length: normalized.length,
     head: normalized.slice(0, 512),
     tail: normalized.slice(-64)
@@ -33566,7 +33941,7 @@ function promptsMatchSameTurn(prev, nextRaw) {
   if (!next)
     return false;
   if (next.length === prev.length) {
-    return createHash14("sha256").update(next).digest("hex") === prev.hash;
+    return createHash15("sha256").update(next).digest("hex") === prev.hash;
   }
   if (next.length < prev.length)
     return false;
@@ -33587,7 +33962,7 @@ function promptsMatchSameTurn(prev, nextRaw) {
         return false;
       hashChecks += 1;
       const candidate = next.slice(idx, afterIdx);
-      if (createHash14("sha256").update(candidate).digest("hex") === prev.hash) {
+      if (createHash15("sha256").update(candidate).digest("hex") === prev.hash) {
         return true;
       }
     }
@@ -33615,7 +33990,7 @@ function computePreTurnHistoryDigest(messages) {
       }
     }
   }
-  const digest = createHash14("sha256").update(`${role}\x00${body}`).digest("hex").slice(0, 16);
+  const digest = createHash15("sha256").update(`${role}\x00${body}`).digest("hex").slice(0, 16);
   return `${len}:${digest}`;
 }
 function sessionLookupKeys(ref) {
@@ -34049,7 +34424,7 @@ init_config();
 init_reflex();
 
 // src/core/context/kept-turns.ts
-import { createHash as createHash15 } from "node:crypto";
+import { createHash as createHash16 } from "node:crypto";
 
 // src/core/context/prior-context.ts
 var CATALOG_TOOL_NAMES = new Set([
@@ -34736,7 +35111,7 @@ function sendsReturnedMessagesToClaude(p) {
 var SESSION_CAP = 64;
 var SENT_CAP = 16384;
 var REMOVED_REASONING_TEXT = "[assistant reasoning omitted]";
-var hash = (s) => createHash15("sha256").update(s).digest("hex").slice(0, 32);
+var hash = (s) => createHash16("sha256").update(s).digest("hex").slice(0, 32);
 
 class KeptTurnStore {
   sessions = new Map;

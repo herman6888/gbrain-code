@@ -9,6 +9,7 @@ use crate::load::{FOUND, is_as_copied};
 use crate::rows::{Body, Chunk, Fact, Kept, Link, Page, Take, TimelineEntry, Version};
 use crate::saved::{Saved, State};
 use crate::store::{Called, ReadTables, Reader, Result, Snapshot};
+use gbrain_contract::side_by_side;
 use serde::Deserialize;
 use serde_json::Value;
 use std::cell::RefCell;
@@ -90,6 +91,9 @@ pub struct Remembered {
     pub by: Option<(u64, Fact)>,
 }
 
+/// So many links are read one after another.
+const LINKS: usize = 512;
+
 /// One caller looking at one snapshot.
 struct Look<'a> {
     then: &'a Reader<ReadTables>,
@@ -109,7 +113,7 @@ impl Look<'_> {
         let may = now.filter(|s| {
             there
                 && s.state == State::Live
-                && self.access.may_read(&self.rights, &s.source, s.private)
+                && self.access.may_read(&self.rights, &s.source, s.is_for_its_owner())
         });
         let is = may.map(|s| s.quarantined);
         self.known.borrow_mut().insert(page, is);
@@ -152,10 +156,6 @@ impl Look<'_> {
     /// What is on the page.
     fn on(&self, page: u64) -> Result<bool> {
         Ok(self.look(page)? == Some(false))
-    }
-    fn is_deleted(&self, page: u64) -> Result<bool> {
-        let state = self.now.state(page)?;
-        Ok(matches!(state, State::Deleted | State::DeletedForGood))
     }
 
     fn link(&self, from: u64, id: u64) -> Result<Option<Link>> {
@@ -304,7 +304,7 @@ impl Look<'_> {
         let mut deleted = false;
         for p in pages {
             // One that he couldn't read anyway changes nothing for him, or he would know of it.
-            let may = |s: &Saved| self.access.may_read(&self.rights, &s.source, s.private);
+            let may = |s: &Saved| self.access.may_read(&self.rights, &s.source, s.is_for_its_owner());
             match self.now.saved(p)?.filter(may).map(|s| s.state) {
                 Some(State::Live) => return Ok(false),
                 Some(State::Deleted | State::DeletedForGood) => deleted = true,
@@ -388,7 +388,7 @@ impl Snapshot<'_> {
             }
             // The passages of a page that he couldn't read then may hold lines that it no longer has.
             let was = self.reader.saved(id)?.unwrap_or_default();
-            if !look.access.may_read(&look.rights, &was.source, was.private) {
+            if !look.access.may_read(&look.rights, &was.source, was.is_for_its_owner()) {
                 return Ok(Vec::new());
             }
             read()?.into_iter().map(|c| look.give(c)).collect()
@@ -535,12 +535,28 @@ impl Snapshot<'_> {
                     all
                 }
             };
-            for (from, id) in ends {
-                if let Some(l) = look.link(from, id)?
-                    && (way == Way::From || l.to == page)
-                    && (kinds.is_empty() || kinds.contains(&&*l.kind))
-                    && !out.add((from, l), max)
-                {
+            let read = |look: &Look, some: &[(u64, u64)]| -> Result<Vec<(u64, Link)>> {
+                let mut all = Vec::new();
+                for &(from, id) in some {
+                    // Most are of another kind, and one look says so.
+                    if !kinds.is_empty() && self.reader.get::<Link>(from, id)?.is_none_or(|l| !kinds.contains(&&*l.kind)) {
+                        continue;
+                    }
+                    all.extend(look.link(from, id)?.filter(|l| way == Way::From || l.to == page).map(|l| (from, l)));
+                }
+                Ok(all)
+            };
+            let Look { then, now, access, ref rights, .. } = *look;
+            // For another thread.
+            let anew = || Look { then, now, access, rights: rights.clone(), known: RefCell::default() };
+            // Each lies with the page it starts at, so those of a page that very many link to lie all over the disk.
+            for some in ends.chunks(LINKS * 64) {
+                let found = if some.len() <= LINKS {
+                    vec![read(look, some)?]
+                } else {
+                    side_by_side(some.len().div_ceil(LINKS), |n| read(&anew(), &some[n * LINKS..some.len().min((n + 1) * LINKS)]))?
+                };
+                if !found.into_iter().flatten().all(|l| out.add(l, max)) {
                     break;
                 }
             }
@@ -579,10 +595,10 @@ impl Snapshot<'_> {
             Ok(out)
         })
     }
-    /// The timeline of a page. An entry is left out while the page of its event is deleted.
+    /// The timeline of a page, without the entries whose event is on a page the caller may not read or that is deleted.
     pub fn read_entries(&self, caller: &Caller, page: u64) -> Result<Vec<TimelineEntry>> {
         self.on_page(caller, page, |look, e: &TimelineEntry| {
-            Ok(!look.is_deleted(e.event_page)?)
+            Ok(e.event_page == 0 || look.on(e.event_page)?)
         })
     }
     /// The takes on a page that still stand, with who holds each.

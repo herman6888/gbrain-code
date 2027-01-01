@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { load } from 'js-yaml';
 import { EXPECTED_BUILDER_IDS, expectedArchiveName, expectedAssetName } from '../src/core/binary-self-update.ts';
+import { engineAssetName } from '../src/core/rust-next/program.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const WORKFLOW = readFileSync(join(ROOT, '.github/workflows/release.yml'), 'utf8');
@@ -34,6 +35,9 @@ const EXPECTED_ARCHIVES = (
     ['linux', 'x64'],
   ] as const
 ).map(([p, a]) => expectedArchiveName(p, a) as string);
+
+/** The Rust engine's program for each platform, which gbrain fetches for whoever chose that engine. */
+const ENGINE_PROGRAMS = [['darwin', 'arm64'], ['darwin', 'x64'], ['linux', 'arm64'], ['linux', 'x64']].map(([p, a]) => engineAssetName(p, a) as string);
 
 
 describe('release.yml ↔ binary-self-update asset contract', () => {
@@ -100,7 +104,7 @@ describe('release.yml ↔ binary-self-update asset contract', () => {
   test('idempotency completeness check names every expected asset', () => {
     // The version job only skips when the existing release carries ALL assets;
     // its sorted-join comparison string must stay in sync with the matrix.
-    const all = [...EXPECTED_ASSETS, ...EXPECTED_ARCHIVES, 'gbrain-skill-resolver.mjs', 'gbrain-skill-resolver.mjs.sha256'];
+    const all = [...EXPECTED_ASSETS, ...EXPECTED_ARCHIVES, ...ENGINE_PROGRAMS, 'gbrain-skill-resolver.mjs', 'gbrain-skill-resolver.mjs.sha256'];
     // The check is a subset check: older releases carry more assets. The next test runs it against each missing name.
     expect(WORKFLOW).toContain(`expected="${all.sort().join(',')}"`);
     expect(WORKFLOW).toContain('complete=true');
@@ -110,7 +114,7 @@ describe('release.yml ↔ binary-self-update asset contract', () => {
     const start = WORKFLOW.indexOf('          expected="gbrain-darwin-arm64'), block = WORKFLOW.slice(start, WORKFLOW.indexOf('          done\n', start) + '          done\n'.length);
     const complete = (assets: string[]): string => execFileSync('bash', ['-c', `assets="$1"\n${block}\necho "$complete"`, 'bash', assets.sort().join(',')], { encoding: 'utf8' }).trim();
     const expected = /expected="([^"]+)"/.exec(block)![1]!.split(',');
-    expect(expected).toHaveLength(6);
+    expect(expected).toHaveLength(10);
     expect(complete([...expected])).toBe('true');
     expect(complete([...expected, 'gbrain-engine-rust-linux-x64-glibc.node'])).toBe('true');
     for (const name of expected) expect(complete(expected.filter(n => n !== name))).toBe('false');
@@ -179,6 +183,28 @@ describe('release.yml ↔ binary-self-update asset contract', () => {
   });
 });
 
+describe('release.yml ↔ the program of the opt-in Rust engine', () => {
+  const jobs = (load(WORKFLOW) as { jobs: Record<string, any> }).jobs;
+  const steps = jobs.engine.steps as Array<Record<string, any>>;
+  const at = (text: string) => steps.findIndex(s => JSON.stringify(s).includes(text));
+
+  test('each platform gbrain fetches one for is built, used there, attested and uploaded, in that order', () => {
+    expect(jobs.engine.strategy.matrix.include.map((m: any) => m.program).sort()).toEqual([...ENGINE_PROGRAMS].sort());
+    const order = ['release-engine-build.ts', 'release-engine-smoke.ts', 'attest-build-provenance', 'upload-artifact'].map(at);
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    for (const used of ['release-engine-smoke.ts', 'attest-build-provenance', 'upload-artifact']) expect(JSON.stringify(steps[at(used)])).toContain('bin/${{ matrix.program }}');
+    expect(steps[at('release-engine-smoke.ts')]!.if).toBeUndefined();
+    expect(JSON.stringify(steps)).not.toContain('actions/cache');
+  });
+
+  test('the release signs, checks and attaches every one, and waits for them', () => {
+    expect(jobs.sign.needs).toContain('engine');
+    expect(jobs.release.needs).toContain('engine');
+    for (const name of ENGINE_PROGRAMS) expect({ name, times: WORKFLOW.split(`artifacts/${name}/${name}`).length - 1 }).toEqual({ name, times: 3 });
+  });
+});
+
 describe('release.yml ships no Rust engine addon', () => {
   test('no job builds, attests, attaches or installs one', () => {
     expect(WORKFLOW).not.toMatch(/rust-addon|gbrain-engine-rust|rust:build|engine install/);
@@ -190,9 +216,9 @@ describe('release.yml dry_run publishes nothing', () => {
   const doc = load(WORKFLOW) as any;
   const jobs = doc.jobs as Record<string, any>;
   /** The jobs a dry run may run: they read, build and test, and publish nothing. */
-  const DRY_RUN_JOBS = ['version', 'build'];
+  const DRY_RUN_JOBS = ['version', 'build', 'engine'];
   /** Dry-run jobs that hold attestation permissions; their attest step is gated on !inputs.dry_run. */
-  const ATTESTING = ['build'];
+  const ATTESTING = ['build', 'engine'];
   const publishes = (job: any) => {
     const perms = job.permissions ?? {};
     const text = JSON.stringify(job.steps ?? []);
@@ -322,6 +348,7 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
       const expected = [
         'gbrain-darwin-arm64',
         'gbrain-darwin-arm64.tar.xz',
+        ...ENGINE_PROGRAMS,
         'gbrain-engine-rust-darwin-arm64.node',
         'gbrain-engine-rust-linux-x64-glibc.node',
         'gbrain-engine-rust.sha256.json',
@@ -1118,7 +1145,7 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
 
 describe('what a release runs never comes from the shared Actions cache', () => {
   // Any master run can write that cache, on any runner, and a restore trusts what it finds.
-  test.each(['release.yml', 'promote-stable.yml', 'stable-daily.yml'])('%s downloads Bun and its packages fresh', (file) => {
+  test.each(['release.yml', 'promote-stable.yml', 'stable-daily.yml', 'publish-openclaw.yml'])('%s downloads Bun and its packages fresh', (file) => {
     type Step = { uses?: string; with?: Record<string, unknown> };
     const wf = load(readFileSync(join(ROOT, '.github/workflows', file), 'utf8')) as { jobs: Record<string, { steps?: Step[] }> };
     const steps = Object.values(wf.jobs).flatMap((j) => j.steps ?? []);

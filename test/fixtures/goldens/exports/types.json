@@ -2017,6 +2017,8 @@
           "offset?: number | undefined",
           "omitBodies?: boolean | undefined",
           "slugAfter?: string | undefined",
+          "slugAfterSource?: string | undefined",
+          "slugPatterns?: string[] | undefined",
           "slugPrefix?: string | undefined",
           "slugPrefixAlso?: string[] | undefined",
           "sort?: \"updated_desc\" | \"updated_asc\" | \"created_desc\" | \"slug\" | undefined",
@@ -5018,7 +5020,7 @@
           "azure_openai_deployment?: string | undefined",
           "azure_openai_endpoint?: string | undefined",
           "azure_openai_use_entra?: string | undefined",
-          "backup?: { check_enabled?: boolean | string; check_interval_days?: number | string; } | undefined",
+          "backup?: { check_enabled?: boolean | string; check_interval_days?: number | string; daily?: boolean; folder?: string; } | undefined",
           "brain?: { audience?: string; } | undefined",
           "chat_fallback_chain?: string[] | undefined",
           "chat_fallback_on_refusal?: boolean | undefined",
@@ -7302,6 +7304,7 @@
           "fact_fingerprint?: string | undefined",
           "id: number",
           "kind: FactKind",
+          "last_confirmed_at?: Date | null | undefined",
           "notability: \"low\" | \"medium\" | \"high\"",
           "source: string",
           "source_id: string",
@@ -7673,7 +7676,7 @@
         "kind": "type",
         "name": "RecallFactReadOpts",
         "signature": [
-          "FactListOpts & { entitySlug?: string; sourceMarkdownSlug?: string; }"
+          "FactListOpts & { entitySlug?: string; sourceMarkdownSlug?: string; confirmed?: boolean; }"
         ]
       },
       {
@@ -9299,7 +9302,7 @@
         "kind": "function",
         "name": "extractBodyLinks",
         "signature": [
-          "(slug: string, content: string, pageType: PageType, resolver: SlugResolver, opts?: ExtractPageLinksOptions) => Promise<{ links: BodyLinkCandidate[]; attendanceComplete: boolean; }>"
+          "(slug: string, content: string, pageType: PageType, resolver: SlugResolver, opts?: ExtractPageLinksOptions) => Promise<{ links: BodyLinkCandidate[]; attendanceComplete: boolean; closesTheRest?: boolean; }>"
         ]
       },
       {
@@ -15054,6 +15057,8 @@
           "offset?: number | undefined",
           "omitBodies?: boolean | undefined",
           "slugAfter?: string | undefined",
+          "slugAfterSource?: string | undefined",
+          "slugPatterns?: string[] | undefined",
           "slugPrefix?: string | undefined",
           "slugPrefixAlso?: string[] | undefined",
           "sort?: \"updated_desc\" | \"updated_asc\" | \"created_desc\" | \"slug\" | undefined",

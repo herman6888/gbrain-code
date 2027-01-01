@@ -885,6 +885,37 @@ engine; `/health?deep=1` reports them as `stuck_discards`. Retry the failed
 call; if the line repeats, run `gbrain doctor --json` and report the warn lines
 with the operations that preceded them.
 
+<a id="postgres-outage"></a>**When Postgres can't be reached.** The vendored
+driver keeps one state per address for every pool in the process. After a dial
+failed and with no connection left, one dial at a time looks for the server and
+statements wait for it: through the first 2 seconds of an outage, so a quick
+restart is waited for, and after that only until the current dial fails, 2
+seconds at most. When dials get no
+answer at all, a statement within 500 ms of one is refused at once. A server
+that is still starting counts as out of reach; one that refuses for another
+reason ends the outage, and callers get its reason.
+None of these was sent. The first dial that gets through ends the outage, with
+no restart of `gbrain serve`. When the server dropped packets rather than
+refusing, that can take until the dial in progress times out (10 seconds). A connection that goes silent without closing is
+checked after 5 seconds: if the address answers no new connection in two tries
+of 4 seconds, the driver gives the connection up (`pg_connection_stuck
+reason=unreachable`). A slow statement on a server that still answers keeps its
+budget, and so does one that declared a longer `statement_timeout`.
+
+A write refused before anything of it was sent says `Nothing was saved` and
+carries `not_admitted: true`. One whose statement may have reached the server
+never says that: repeat it with the same `request_id`, which is saved once. On
+PGLite every statement counts as sent.
+
+Only an error the database raised is reported as a database outage: the driver
+marks its errors where they are thrown, and a SQLSTATE counts too. A write that
+saved something and then lost a model or another service names that failure
+instead, whatever its text says, and tells you to read what it was to change
+before you repeat it (`src/core/call-reach.ts`).
+
+A stdio call that can't read which source it belongs to because the database is
+gone is refused, not run against `default`.
+
 <a id="pg-connection-desync"></a>**`pg_connection_desync`** (warn). A statement's
 answer (columns, rows, a completion, a parse or bind acknowledgement, or a
 statement error) arrived on a pooled connection with no statement waiting for
@@ -1168,9 +1199,9 @@ and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain context-pack`, `gbrain delta`, `gbrain synthesize`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain auth`, `gbrain transcripts archive`, `gbrain autopilot`, `gbrain doctor`, `gbrain pages move` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain context-pack`, `gbrain delta`, `gbrain synthesize`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain auth`, `gbrain transcripts archive`, `gbrain autopilot`, `gbrain doctor`, `gbrain sources`, `gbrain sync`, `gbrain google`, `gbrain hook`, `gbrain config` for the settings of search and briefs, `gbrain pages move` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). `gbrain engine move` sets it when it moves
-a brain over ([guide](../guides/move-to-rust-engine.md)); for a new brain you write it there yourself. PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
+a brain over ([guide](../guides/move-to-rust-engine.md)); a new brain takes the same way: `gbrain init`, then `gbrain engine move`. PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
 > **Not fully separate.** Pages a caller can't read are never shown or counted, but how long a search takes can depend on them. Keep what other people
 > must not even suspect in a brain of its own.
@@ -1195,9 +1226,10 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   the folder can open. GBrain starts it when a question needs it, and it stops after 90 seconds without use. While `gbrain serve` or
   `gbrain autopilot` runs, it stays open and holds the brain in memory: about 0.2 GB with 50,000 pages, and 2 to 3 GB with a million. If you stop it, it stays off until the next command or question. A brain of a million pages
   opens in 3 to 6 seconds on a machine with 8 processors, and a question that comes meanwhile waits for it. If it isn't ready after 50 seconds, the command says `rust_engine_starting` and the engine goes on: making the database of such a brain again from Git takes about 20 minutes.
+  Once it's open, half of the questions to such a brain take a tenth of a second and nearly all of the rest half a second at most, also a whole paragraph that names several people. That's the engine alone, without the embedding model and the reranker, and with nobody else asking.
   `gbrain serve` answers after 3 seconds at the latest, and its tools wait or say the same until the engine is ready. `gbrain-engine create`, `load`, `serve`
   and `stop` do the same by hand. `load` also works while the brain is being served.
-- **Where the program comes from.** It isn't in the gbrain download. Without `rust_next_bin` (or `GBRAIN_RUST_NEXT_BIN`) gbrain uses `~/.gbrain/engines/<release>/gbrain-engine`, and fetches it if it isn't there: about 3 MB, from its own
+- **Where the program comes from.** It isn't in the gbrain download. Without `rust_next_bin` (or `GBRAIN_RUST_NEXT_BIN`) gbrain uses `~/.gbrain/engines/<release>/gbrain-engine`, and fetches it if it isn't there: 3 to 4 MB, from its own
   release on GitHub. Before anything of it is unpacked or started, GBrain checks the file against GitHub's record of what our release workflow built, as `gbrain upgrade` does for gbrain itself. Offline, a program that is there is enough.
   After an upgrade, `gbrain post-upgrade` or the first command fetches the new one, and an engine of the earlier release that still runs is stopped and replaced. If the new one can't be fetched, that one goes on. The program of the release before stays, older ones are deleted. A program that you named is never replaced.
 - **What it says of itself.** `gbrain doctor` and `gbrain engine status` name the engine, its folder and its program. `gbrain init` leaves such a brain as it is, and `gbrain post-upgrade` has no database to migrate.
@@ -1212,6 +1244,8 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   A copy notes the number of every page and fact that isn't as it was copied, in the transaction that changes it. `gbrain-engine back <folder>` answers on its input and output with those, and with who reads what.
   `src/core/brain-copy/closed.ts` is the lock: triggers in the old brain that name the state (`closing`, `moved`, `returning`) in the comment of their function. `bring-back.ts` saves each noted page with `put_page` as the owner, in the database alone, then reads all of them again
   and compares. Its rule: a difference is `lost` (missing, or private there and open here), which always stops, or `text`, which the owner may accept. `bring-access.ts` narrows what was narrowed and only names what was opened.
+  `limited.ts` has the pages that only certain readers may read (`move --limited-as-private`): it counts them and whom they are closed to, counts each changed one as private through all steps, and only then takes the mark off again. That last step
+  goes by the row that was copied with the page, and only if the page is where it was, under all the rules it had, and with no reader who wasn't on its list.
 - **The format of the folder.** An engine opens the formats named in `gbrain-records/src/store.rs` (`OLDEST` to `FORMAT`) and raises an older one at once, in one transaction. An older engine refuses a newer folder (`brain_newer`) and changes nothing.
 - **Purging.** A `purge` line in a file for `load` erases the page of that name, or if there is none, the deleted ones that had it (`were_deleted` says how many), without asking
   again. Pages the brain had made from its words are deleted for good with it, and are in no answer and no index from then on. `load` names them
@@ -1256,7 +1290,9 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 - **What comes back.** Each result has a `citation`: source, slug, revision, chunk, and the bytes of the passage in the page's text. `_meta.retrieval` says
   which searches ran (`mode`, `arm_statuses`), whether they ran to their end (`finished`, `degraded`) and which engine and commit answered.
 - **Types and dates are arguments.** `types` takes exact page types. `since` and `until` take a day, a moment or an age such as `7d`, and count the day a page is
-  about (`event_date`, `date`, `published`, or a date at the start of its name) in the brain's time zone. The engine reads neither from the
+  about in the brain's time zone. As on PostgreSQL and PGLite that is `event_date`, `date`, `published`, a date at the start of its name (first of all under
+  `daily/` and `meetings/`) or `created`. A page without any counts by the day it was made, not by its last change, and its row says
+  `effective_date_source: fallback`. In lists it comes after the pages that say their day. The engine reads neither from the
   question: "last year" is only words to it. The agent turns them into arguments.
 - **Lists.** Without `query`, the answer is every page of the given types and dates, newest first. Whenever types or dates are given, `list` in `_meta.retrieval` names
   the set, how many pages it has (`total`) and how many of them are here (`shown`). `complete` is true only if all of them are. Otherwise `list.why` says what is
@@ -1294,6 +1330,8 @@ What it does differently from the PostgreSQL engine today:
 | Titles are searched on their own, as a list beside keywords and vectors | Every passage is found by the words of its page's title too, and the title alone is one more entry in the keyword list. A result says when it matched |
 | Ranks are added up, and mixed with the cosine (0.7 and 0.3) | How well a page fits is added up, not its rank: where its score lies between that of any page and the best one. Keyword points only count for the share of the question's words that the passage has |
 | Title, backlink, salience, recency and intent boosts | None yet |
+| A year or a month in a question ranks pages of that time higher, and a question with a word such as "last week" gets the notice `search_filter_hint` with the call that has `since` | Neither: the agent passes `since` and `until` itself |
+| `since: 1d` is 24 hours back, and a day is one in UTC | A span is whole days in the `timezone` of config.json (UTC without it), so `1d` begins with yesterday. A move doesn't bring `brain.timezone` along |
 | The reranker also gets more passages of the same conversation and of rare words, and `search.reranker.top_n_out` can cut the answer after it | It gets the first passages as they are, and `top_n_out` isn't there: with `offset` every result would no longer come exactly once |
 | In `tokenmax`, a passage is embedded with its page's title and an outline that a model writes for it | With the title only, also in `balanced`; no call is paid for an outline. Embeddings that are there stay as they are: a new title alone embeds nothing again |
 | At most 60% of the results from one page type | No such limit, for lists or anything else |
@@ -1332,6 +1370,7 @@ What it does differently from the PostgreSQL engine today:
 | A correction that is sent again without its `request_id` is refused, because the old fact is gone | It gets the same answer |
 | `search` takes `mode`, `salience`, `recency`, `where` and others | It refuses them by name, and takes only the `cursor` of its own "Next part" line |
 | `find_conflicts` lists what notes and facts say differently about somebody or something | There is no such tool: it rests on values that GBrain works out of the text. `recall` with an `entity` gives the saved facts to compare |
+| A page that is made private takes along what was made from it: atoms, events, pages with `derived_from`, facts | The same, whenever it was saved and whatever the page is called by then, and it all opens again with that page. A fact that was private at the move, or that was saved as private, stays so. If the page is purged, or one of the two goes to another source, what was made from it gets the mark itself |
 
 ### Saving on the rust-next engine
 
@@ -1348,15 +1387,17 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **A folder that was lost.** `gbrain sources add <id> --path <folder>` says where it is now. If that repository lacks the commit the brain is at, as a backup or an earlier clone does, it is refused as `older_copy` and the brain keeps its pages; the same goes for one that is put back at the old place. Use `git pull` there from a newer copy. If there is none, `--older-copy` goes on from the older one, and what was saved since goes from the brain.
   Flags that only set the pace, a lock or a deadline make no difference here, and it says so. `--dry-run`, `--watch`, `--working-tree` and those that choose files are refused.
 - **Git is the record.** A save is on disk in a queue before it is confirmed. Everybody who may read the page reads it from then on, and it is committed within seconds with who
-  saved it, with which program or key, and the `reason`. `persistence.git_state` says how far it is: `queued`, `private`, `committed`, `pushed`, `conflict`,
+  saved it, with which program or key, and the `reason`. The commit's author and committer are whom Git names in that repository, if any of it is the owner's or GBrain's own; what only members saved has their name, and GBrain as committer. `persistence.git_state` says how far it is: `queued`, `private`, `committed`, `pushed`, `conflict`,
   `undone` or `superseded`. What others commit is read within seconds. The database can be deleted: the next start makes it again from the repositories and the small file beside it.
+- **Folders that stay out of Git.** The engine reads `storage.db_only` in `gbrain.yml` for every save and before every commit, in the source's folder and, if that is a part of a repository, at its top too. What is saved in such a folder stays in the brain and in its backup, also a change of a page that Git has. A deletion of one that Git has is committed. When `forget` takes a fact off such a page and off others, the others and the withdrawal go to Git, but not in a source with `private_to`: there the whole forget stays on this machine.
+  If the file can't be read, names a folder in both tiers or has a `db_only` that isn't a plain list, saves of that source wait with `db_only_unclear` until it's put right. A page stays when somebody takes its file out of Git there, also in a merge or a rewritten history. One that a gbrain save took away is gone, also if another brain did it. If a file is gone while `gbrain.yml` is unclear, the engine follows Git no further until it's put right. When a folder is no longer listed, new pages go to Git, and what was kept out stays out.
 - **A crash, a power cut or a full disk loses nothing that was confirmed.** When the disk is full, a save is refused and says so, reading goes on, and no model is paid for embeddings that couldn't be kept. Once there is room, the engine starts
   itself again and saves as before; ask again with the same `request_id`. If it was stopped meanwhile, it starts again only when there is room.
-- **A backup is one small file.** `gbrain-engine backup <dir> --to <file>`, also while the brain is in use, writes everything that the repositories don't have: private pages, saves that wait for Git, who is in, and what was purged. Private
-  pages can be read in it, so keep it as you would keep them. It takes the place of an older backup of the same brain and of no other file; a link to one stays a link. `backup` also names the sources whose commits GBrain doesn't push: push those after each backup. A restored brain needs a file of its own for its backups (`backup_of_another_machine`), because the machine that the first one is from may still write to that. The engine can't tell apart two brains that were made by copying the folder: give each its own file. On another machine, clone the repositories, list them in a `sources.json`, and
-  `gbrain-engine restore <dir> --from <file> --columns <as in create> --sources sources.json` makes the brain again. Four things don't come back: commits that were never pushed or copied, if their machine is lost; what happened to private pages after the backup,
-  so a page that was marked private since then is open again if Git has its older text; the embeddings, which `gbrain embed` makes and pays for again unless you copied the folder `search` from the stopped brain into the new folder before `restore` (`backup` says how many aren't in the file, and `restore` how many are missing and about how many tokens they have);
-  and the names of deleted pages. Who is in, who reads which source and what was purged come back as they were at the backup, and `restore` says so: whoever lost access since has it again until the owner takes it away once more. Don't back up by copying `not-in-git`: the newest saves can be only in the log beside it.
+- **A backup is the whole brain.** `gbrain engine backup` writes one into a folder of backups, also while the brain is in use, and `gbrain autopilot` does it once a day and keeps seven. `gbrain engine restore <folder> --from <backups>` makes the brain again on any machine, and `--replace` puts it in the place of the one that is there, in which what was purged, forgotten or
+  made private since stays so. [What is in it, and how to get it back](../guides/rust-engine-backups.md). `gbrain-engine backup <dir> --to <folder>`, `backups <folder>` and `restore <dir> --from <folder>` do the same without gbrain's settings and the agents' keys.
+  The store is copied row by row as it was between two saves, cut into pieces of about 64 KB by the keys of its rows, and a piece that an earlier backup has isn't written again. `<time>.backup` lists the pieces with their hashes, `<time>.pieces` has the new ones, and `git/` has the commits of the repositories. A backup is there once its list is in place; what one that was cut short has left is removed by the next.
+  Each run reads a thirtieth of the old pieces again, so a damaged one is found within a month and written anew. Two brains made from one backup each keep their own seven, also in one folder.
+  Don't back up by copying `not-in-git` or the running brain's folder: the newest saves can be only in the log. If `--to` names a file that an earlier version wrote, `gbrain-engine backup` still writes that kind, which has only what the repositories lack, and `restore --from <file> --columns <as in create> --sources sources.json` still reads it.
 - **An older program leaves a newer brain alone.** If a newer version of GBrain wrote the brain's folder, an older one says so, changes nothing and doesn't open it.
 - **Pushing is up to you.** Commits stay on this machine unless the source's `push` in `sources.json` is `"usual"` (the repository's own remote; `gbrain sources add --push` sets it) or `{"to": "name"}`. Until then every answer about a committed save says
   that it's only on this machine, and why if a push fails. `gbrain-engine status <dir>` says it for each source, with what waits for a person and which of the repository's hooks don't run for these commits.
@@ -1369,6 +1410,7 @@ behind them, have today's names and answers. They take fewer options, and refuse
   and `--yes` answers. The brain must have been made with a column for this model: its name and width in small letters with `_` between them, as in `voyage_voyage_4_2048` for 2048 numbers from `voyage:voyage-4`. `gbrain embed` says which ones it has.
 - **Repeating is safe.** The same `request_id` with the same arguments saves once and gets the same answer. With other arguments it is refused (`idempotency_conflict`). If the engine
   stops before it answers, `gbrain` asks again by itself and otherwise names the id to ask with.
+- **Your own edits.** What you have changed in a file and not committed is never overwritten: a save to that page waits until you commit. If you save the file while GBrain replaces it, your edit goes back into its place. If you or an agent have saved it once more by then, the newer text stays and your edit is in `.git/gbrain/kept` in that repository.
 - **Nothing else changes.** An edit leaves every other byte of the file as it is, and `gbrain get` prints the file itself. A page that is there already is only replaced with its
   `expected_revision`, or with `force`.
 - **Who saves where.** The command line on the brain's machine saves anywhere; `--source`, GBRAIN_SOURCE or `.gbrain-source` names the usual source. A member saves to the source of his key and to those that belong to him.
@@ -1380,7 +1422,11 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **Private pages.** `visibility: private` between the `---` lines keeps a page to the owner of its source. A person or his agent sets it. A later save without the line keeps it, and only `visibility: world` lifts it.
   Whoever doesn't own the source can't save anything private there, because he couldn't read it himself. A private page stays on this machine and in no commit, unless its source is for private pages (`"private_to": "alice"`,
   or `"owner"` for the brain's owner). Everything in such a source is private and is committed in its own repository. If the page was open before, its older text stays in Git's history, and the notice `still_in_git` says so.
+  What was made from a private page is closed with it: an atom by its `source_slug`, an event of the chronicle by `event.depth`, any page by `derived_from`, and a concept by the atoms it was made from. The engine works that out with every change and writes no mark, so it opens again with that page. An event that doesn't say where it was read is for the owner alone. A page that gets the name of a deleted private one doesn't open what was made from that.
+  An atom, a question or a concept that gbrain made is for the owner alone until it says `visibility: world`. A page that is closed only so goes into commits like an open one.
   A deleted private page keeps its name until it's restored or purged, because nothing else has its text.
+- **Folder rules and lists of readers.** The engine has neither, and closes what has one. In a source that was copied with folder rules, a page in such a folder is private, however it got there: by a save, a move or a commit.
+  `visibility: world` is refused there with `visibility_not_applied`. A page with `readable_by` between the `---` lines is private too. The rules can't be changed here: go back with `gbrain engine back`, or move the page to another folder.
 - **Private facts on an open page.** Only the source's owner sees such a row that is there already. A new one is refused, because it would be in Git for everybody: `remember` with `visibility: private` keeps it apart. Whoever
   doesn't own the source can't change the facts table of a page with `put` or `edit`, whether or not something in it is hidden from him: he sends it back as he read it, and uses `remember` and `forget` for facts. Rows he can't see stay where they are.
 - **A page saved without its tables.** If the new text has no facts table, or no takes table, the page keeps the one it had, as on the other engines, and the notice `facts_kept` or `takes_kept` says so. It goes back where it was, or before the timeline.
@@ -1403,28 +1449,30 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **Corrections.** `correct` saves the user's rule as a page, `rules/me/…` or `rules/team/…`, and puts right the fact it corrects: `corrected_fact` replaces it, and without one it is struck out. The user's own rule goes into his own source and is private.
   A rule for everybody in a source is its owner's decision: from anybody else it is a proposal, and the fact stays as it is until the owner saves the same rule. Only the owner can change a rule's page or end it, with `status: retired`.
   Fact and rule are two saves, because one of them may be private. If the second one doesn't happen, the answer says `partial`, and the same call does only what is missing.
-- **A timer.** `gbrain autopilot` runs `gbrain sync` every five minutes, or every `--interval <seconds>`, and once an hour `gbrain transcripts archive run` if that is turned on or was run by hand. Each is a process of its own, there is no queue, and what failed is
+- **A timer.** `gbrain autopilot` runs `gbrain sync` every five minutes, or every `--interval <seconds>`, once an hour `gbrain transcripts archive run` if that is turned on or was run by hand, and `gbrain engine backup` once the newest backup is a day old, unless `backup.daily` is `false`. Each is a process of its own, there is no queue, and what failed is
   done by the next round. `autopilot.json` in the brain's folder says how each went the last time. `gbrain autopilot --install` starts it with the machine; `--status`, `pause`, `resume` and `--uninstall` work as on the other engines, and `gbrain autopilot help` says what it does here. Upkeep at night isn't there yet, and `--retry-global` is refused.
 - **Chats.** `gbrain transcripts archive run` saves a page for each chat and day from the files that agents keep on this machine, as [on the other engines](../guides/conversation-archive.md), with the same names, layout and redaction. `backfill --from <day>` does it for older days.
   `run` goes back to the last run that saved everything, two days at least. The pages go to the source `conversations`, a repository in the brain's folder that isn't pushed and that only the brain's owner reads; `on --source <id>` names another one. A chat that took place in
   the folder of a source not everybody reads isn't saved in one that everybody does. There is no ledger: a page's `transcript_archive` field says how far it goes and has the hash of its text. A page that still has that text is written again as the chat grows, as long as
   every saved turn is still there to the letter. To any other, one that somebody changed or whose chat has lost turns, only the newer turns are added. A chat that doesn't say when each turn was, as Grok's don't, isn't saved. A chat page that was deleted, purged or taken out in Git isn't made again: `chats.names` in the brain's folder has the names of all that were made.
+  A login that was hidden in a chat stays hidden in it as the chat goes on. `chats.redacted/` in the brain's folder says which: a file for each chat, with salted hashes and places, no text and no login. `gbrain engine move` and `back` take it along; a brain that moved before there was one gets it
+  from its old brain at the next `run`, and saves no chat while that one can't be opened. A chat whose file in there can't be read isn't saved either, and the run names the file. A copy doesn't get it: if a chat's pages hide a login that no file there explains, every address in the chat that no page shows is hidden.
   `chats.json` in the brain's folder has the source, whether it's off, the time zone of the first run, which stays, and what the last run read. `gbrain autopilot` runs it once an hour. `allow`, `adopt-legacy`, `setup-import` and `gbrain transcripts ingest` aren't there.
 - **Hooks.** `gbrain hook` for Claude Code and Codex gets its answers from a running `gbrain serve`, over a socket in `~/.gbrain/run`; if several run, one answers, and another takes over within 30 seconds once that one ends. A session starts with up to ten of the newest
   facts that everybody gets and, when it goes on, with what is new since then; after its text was shortened it gets the pages it was about. A prompt brings up to three pages that it names, by an exact name. The owner's private notes come only into his own session (`context.private_notes`), and a chat in which one was shown is saved as a private page. The hooks
   save no copy of the chat: `gbrain transcripts archive` reads the logs. OpenClaw's own context plugin gets nothing from this engine yet, and neither does a prompt whose connection goes to a server over HTTP.
-- **Doctor.** `gbrain doctor` has four checks for this engine beside `connection`. `rust_saves` fails when a save can't get into its folder, or the folder is gone. `rust_files` names pages that aren't read and why, `rust_embeddings`
-  counts the passages without one, and `rust_upkeep` says what failed the last time in `gbrain sync`, Google or the chats, which Google sources of a moved brain still have to be added, and whether the timer stands still. Of these, only `rust_saves` makes `--alert` page. `--remediate`, `--remediation-plan` and `--locks` aren't there.
+- **Doctor.** `gbrain doctor` has five checks for this engine beside `connection`. `rust_saves` fails when a save can't get into its folder, or the folder is gone. `rust_files` names pages that aren't read and why, `rust_embeddings`
+  counts the passages without one, and `rust_upkeep` says what failed the last time in `gbrain sync`, Google or the chats, which Google sources of a moved brain still have to be added, and whether the timer stands still. `rust_backup` says how old the newest backup is and where it lies, and warns when there is none from the last two days. Of these, only `rust_saves` makes `--alert` page. `--remediate`, `--remediation-plan` and `--locks` aren't there.
 - **Gmail, contacts and calendar.** `gbrain google connect` connects an account as [on the other engines](../guides/google-connect.md), and `gbrain sources add <id> --kind google --account <email>` makes a source for it that only the brain's owner reads; the same command again changes its settings. `gbrain sync` then keeps a page for each
   thread, contact and event, with the same layout and names. An item keeps the address of its first page, also when an event moves to another day or a contact gets a new name. A page nobody has changed is written again when its item changes. On any other page your own text, tags, dated entries and private mark stay. A page that goes because its item went (trashed,
-  cancelled, out of range) comes back with it. One that you deleted or purged isn't made again. When Google's list of changes has expired, the pages are compared with a complete list, and each item that isn't in it is asked for by its id before its page goes; `--full` does that at any time. When more than 200 pages of one kind would go, none do and every run says so, unless `GBRAIN_ALLOW_MASS_RECONCILE=1` is set. An item that fails is tried again the next time, after five times once a
+  cancelled, out of range) comes back with it. One that you deleted or purged isn't made again. A page of your own that names a contact gets its changes only if the contact has no other page and none of it was purged. When Google's list of changes has expired, the pages are compared with a complete list, and each item that isn't in it is asked for by its id before its page goes; `--full` does that at any time. When more than 200 pages of one kind would go, none do and every run says so, unless `GBRAIN_ALLOW_MASS_RECONCILE=1` is set. An item that fails is tried again the next time, after five times once a
   day. Beside the brain stand `google/<source>.json`, the settings and how far it has read, and `google/<source>.items`, a line for each page. `gbrain autopilot` keeps them up to date. A source that came with a moved brain goes on from there with the same command, without `--account` ([more](../guides/move-to-rust-engine.md#over)). Access through gbrain.io, ingest tiers, a list of private senders, attachments, open loops, `gbrain waiting`, Drive and the other `gbrain google` commands aren't there.
 - **Two versions.** If the same lines were changed in Git meanwhile, or somebody put the text back that was there before the save or took its commit out of the branch (`undone`), the file's version counts and the save is held, unless its commit was taken out. `write-conflicts` shows both. Save the merged page, then `cancel-write-request`
   gives up the held save. Only whoever made it, the source's owner or the command line can do that.
 - **Moving.** `gbrain pages move <page> --from <source> --to <source>`, on the brain's machine only, takes a page to another source with [today's arguments, preview and answers](../guides/multi-source-brains.md#move-a-page-to-another-source).
   The page's links, facts and embeddings go along, and nothing is embedded again. A link to it from the source it left leads to it no longer. Everybody reads the page in its new source at once; Git gets it there first and loses it in the old source after that. A private page stays private: a page that leaves a private source, or one that is for the brain's owner only, for
   one that somebody else reads gets `visibility: private` unless `--open` is given, and one with the mark keeps it also with `--open`. A page doesn't move while the other source has one of its name, or while one of its saves waits to be merged. The old repository's commits so far keep the text.
-  The old source answers `page_not_found` for the page and doesn't restore it. Make a new `gbrain-engine backup` after a move: a page that is private where it is now is in no commit there, so a brain made again from an older backup doesn't have it. `gbrain restore <page> --source <old source>` then brings back what the old repository's history has.
+  The old source answers `page_not_found` for the page and doesn't restore it. A brain made again from a backup of the older kind, one file, that is from before the move doesn't have the page if it's private where it is now. `gbrain restore <page> --source <old source>` then brings back what the old repository's history has.
 - **Purging.** `gbrain delete <page> --purge`, on the brain's machine only, takes a page out of the brain, the queue and the current files, and no rebuild brings it back. Git's history, other clones and
   older backups may still have the text.
 

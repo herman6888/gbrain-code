@@ -288,6 +288,7 @@ test/import-connection-budget.serial.test.ts	R2	R2: mock.module(../src/core/post
 test/import-signature-stamp.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway
 test/import-source-cr-mode.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway
 test/init-search-mode.serial.test.ts	global-state	global-state: spawns real gbrain init/config CLI children against PGLite datastores in temp homes (180 s budget each)
+test/integrity-auto-errors.serial.test.ts	global-state	global-state: replaces globalThis.fetch and console.log/console.error, restored in afterEach and finally; sets GBRAIN_HOME and X_API_BEARER_TOKEN via withEnv
 test/internal-breadth-callers.serial.test.ts	R2	R2: mock.module(../src/core/search/hybrid.ts) replaces modules for every file in the process
 test/jobs-child-readiness.serial.test.ts	global-state	global-state: spyOn console.error
 test/jobs-cli-arg-safety.serial.test.ts	global-state	global-state: patches process stdout/stderr/console, process.exit, and GBRAIN_HOME via withEnv
@@ -578,3 +579,4 @@ test/autopilot-stop-pglite.serial.test.ts	global-state	global-state: spawns auto
 test/private-notes-stay-private.serial.test.ts	R1	R1: mutates GBRAIN_HOME, GBRAIN_SOURCE and the database URLs for in-process hook runs, and __setChatTransportForTests is process-wide
 test/sweep-hook-corpus-folder-13376.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, GBRAIN_BRAIN_ID, DATABASE_URL) for in-process session-end hook runs, sweeps and doctor checks
 test/embed-preparation-counts-as-progress.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway
+test/mcp-answer-parts-rerank.serial.test.ts	global-state	global-state: configureGateway/resetGateway and the embed and rerank transport stand-ins are process-wide

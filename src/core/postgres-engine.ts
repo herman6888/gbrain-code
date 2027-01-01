@@ -117,6 +117,7 @@ import { assertWorkerReachesDatabaseOf, workerNeedsPool } from './postgres-engin
 import { keepAddress } from './pg-address.ts'; import { assertSameAddress, EngineHome, rememberAddress, rememberedAddress, routeFor } from './postgres-engine/remembered-address.ts';
 import { holdSearchConnection } from './search/connection-budget.ts';
 import { traceSqlOptions } from './sql-trace.ts';
+import { ofDatabase } from './call-reach.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { hasPostgresCancellationCapability, postgresCancellationUnavailable, reserveWithCancellation } from './postgres-engine/cancellation.ts';
 import { runBoundedStatement, runDeadlineRead } from './postgres-engine/bounded-statement.ts';
@@ -225,7 +226,7 @@ import { buildSourceFactorCase, buildHardExcludeClause, buildVisibilityClause, b
 import { commonOrTokens, narrowedOrFallbackText, readOrTokenShares } from './search/keyword-or-narrow.ts';
 import { keywordArmRows } from './search/keyword-identifier-probe.ts';
 import { RARE_TERM_CHUNK_CAP, buildRareTermPagesQuery, rankOrFallbackByRarity, rareTermScopeOf, rareTermsToRead, type RareTermPages } from './search/keyword-or-rarity.ts';
-import { buildKeywordChunkMatch, keywordCandidatesSql, keywordChunksQuerySql, KEYWORD_RANK_CANDIDATES, KEYWORD_BACKGROUND_SETTINGS, KEYWORD_RANKED_ROWS_CTE, KEYWORD_STATEMENT_SETTINGS, wordsHeldSql } from './search/keyword-chunk-match.ts';
+import { keywordPageJoinSql, keywordCandidatesSql, keywordChunksQuerySql, KEYWORD_RANK_CANDIDATES, KEYWORD_BACKGROUND_SETTINGS, KEYWORD_RANKED_ROWS_CTE, KEYWORD_STATEMENT_SETTINGS, wordsHeldSql } from './search/keyword-chunk-match.ts';
 import { adoptChunkFtsPoolSeed, computeChunkFtsAttemptDeadline, invalidateChunkFtsReadiness, makeBoundedChunkFtsExecutor, maybeInvalidateChunkFtsForRawSql, peekChunkFtsDialect, peekChunkFtsRouting, peekChunkFtsRoutingKey, remainingChunkFtsTimeout, resolveChunkFtsDialect, resolveChunkFtsRouting } from './postgres-engine/chunk-fts-readiness.ts';
 import { answerWithinLimit, LEADING_MIN_CHUNKS, PARTIAL_CANDIDATES, PARTIAL_TIMEOUT_MS, partialTimeout, ranOutOfTime, warnSearchStepCutShort } from './postgres-engine/answer-within-limit.ts';
 import { buildChunkFtsKeywordChunksQuery, buildChunkFtsKeywordQuery, buildLeadingKeywordQuery, leadingMatchesReachCap } from './search/chunk-fts-statement.ts';
@@ -426,7 +427,7 @@ function markCallerCancelled(err: unknown): void {
   try { Object.defineProperty(err, Symbol.for('gbrain.callerCancelled'), { value: true, configurable: true }); } catch { /* frozen error */ }
 }
 const DISCONNECT_EPOCH = Symbol('disconnectEpoch'); const disconnectEpochOf = (e: PostgresEngine) => (e as unknown as Record<symbol, number | undefined>)[DISCONNECT_EPOCH] ?? 0; const bumpDisconnectEpoch = (e: PostgresEngine) => { (e as unknown as Record<symbol, number>)[DISCONNECT_EPOCH] = disconnectEpochOf(e) + 1; };
-const disconnectedDuringConnect = () => Object.assign(new Error('Database engine disconnected during connect'), { code: 'CONNECTION_ENDED' });
+const disconnectedDuringConnect = () => ofDatabase(Object.assign(new Error('Database engine disconnected during connect'), { code: 'CONNECTION_ENDED' }));
 export class PostgresEngine implements BrainEngine {
   readonly [ENGINE_ROOT]: object = this;
   private vectorIterativeScan?: Promise<boolean>;
@@ -512,11 +513,11 @@ export class PostgresEngine implements BrainEngine {
     // module / never-connected path (style 'module' or null) keeps the legacy
     // getConnection() behavior.
     if (this._connectionStyle === 'instance') {
-      throw new GBrainError(
+      throw ofDatabase(new GBrainError(
         'No database connection',
         'instance connection pool was torn down (socket reaped or mid-process disconnect)',
         'Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.',
-      );
+      ));
     }
     return assertSameAddress(this._savedConfig, db.getConnection());
   }
@@ -1659,27 +1660,13 @@ export class PostgresEngine implements BrainEngine {
 
     // Fork patch (CJK): the CJK branch keeps the old no-dates fence with the
     // bigram tsquery; the English branch adopts upstream's date-fence match.
-    const chunk = cjkQuery
-      ? buildKeywordChunkMatch(ftsLang, opts?.excludePrivate, '', queryExpression)
-      : buildKeywordChunkMatch(ftsLang, opts?.excludePrivate, `${afterDateClause} ${beforeDateClause}`);
     const chunkFilters = `${detailLow ? `AND cc.chunk_source = 'compiled_truth'` : ''} ${languageClause} ${symbolKindClause}`;
     const score = `ts_rank(cc.search_vector, ${cjkQuery ? queryExpression : `websearch_to_tsquery('${ftsLang}', $${rankIdx + 1})`}) * ${cjkQuery ? '1' : keywordPhraseFactorSql(ftsLang, `$${rankIdx + 1}`, opts?.keywordPhrase === true)} * ${sourceFactorCase}`;
-    const pageJoin = `SELECT p.id as page_id, cc.id as chunk_id, ${score} AS score
-        FROM ${chunk.from}
-        JOIN pages p ON p.id = cc.page_id
-        JOIN sources s ON s.id = p.source_id
-        WHERE ${chunk.match}
-          ${typeClause}
-          ${typesClause}
-          ${excludeSlugsClause}
-          ${chunkFilters}
-          ${afterDateClause}
-          ${beforeDateClause}
-          ${sourceClause}
-          ${hardExcludeClause}
-          ${visibilityClause}
-          ${chunk.modality}`;
-    const candidates = keywordCandidatesSql(ftsLang, { excludePrivate: opts?.excludePrivate, pageFiltered: !!(typeClause || typesClause || afterDateClause || beforeDateClause), score, pageJoin, chunkFilters, pageFilters: `${excludeSlugsClause} ${sourceClause} ${hardExcludeClause} ${visibilityClause}`, scope, tsquery: queryExpression });
+    const dates = `${afterDateClause} ${beforeDateClause}`, narrowing = `${typeClause} ${typesClause} ${sourceClause}`;
+    const pageJoin = cjkQuery
+      ? keywordPageJoinSql(ftsLang, { excludePrivate: opts?.excludePrivate, score, dates: '', narrowing, chunkFilters, pageFilters: `${narrowing} ${excludeSlugsClause} ${hardExcludeClause} ${visibilityClause}`, tsquery: queryExpression })
+      : keywordPageJoinSql(ftsLang, { excludePrivate: opts?.excludePrivate, score, dates, narrowing, chunkFilters, pageFilters: `${narrowing} ${excludeSlugsClause} ${dates} ${hardExcludeClause} ${visibilityClause}` });
+    const candidates = keywordCandidatesSql(ftsLang, { excludePrivate: opts?.excludePrivate, pageFiltered: !!(typeClause || typesClause || afterDateClause || beforeDateClause), score, pageJoin, chunkFilters, pageFilters: `${excludeSlugsClause} ${sourceClause} ${hardExcludeClause} ${visibilityClause}`, scope, ...(cjkQuery ? { tsquery: queryExpression } : {}) });
     const wordsHeld = opts?.orFallback === true && !opts.rankQuery, held = wordsHeldSql(ftsLang, wordsHeld ? `$${rankIdx + 1}` : null, 'best_per_page');
     const legacyQuery = (candidateCap: number) => `
       WITH ranked_chunks AS (
@@ -2091,7 +2078,7 @@ export class PostgresEngine implements BrainEngine {
       const bound = [...stmt.params];
       bound[stmt.innerLimitIdx] = exact ? null : innerLimit;
       return run(tx, (scopeScan && stmt.scopeScanSql) || (walk && (stmt.indexWalkSql ?? stmt.filteredWalkSql)) || (exact ? stmt.exactSql : stmt.sql), bound as Parameters<typeof tx.unsafe>[1]);
-    }, { alwaysTransaction: true, jitOff: true, settings: () => vectorScanSettings(iterative, innerLimit, maxScanTuples, deadline, opts?.hnswIterativeScan, walk ? (filteredWalk ? 1 : shape.indexWalkOverfetch) : undefined, materialOff, joined) });
+    }, { alwaysTransaction: true, jitOff: true, settings: () => vectorScanSettings(iterative, innerLimit, maxScanTuples, deadline, opts?.hnswIterativeScan, walk ? (filteredWalk ? 1 : shape.indexWalkOverfetch) : undefined, materialOff, joined, shape.datedScan && !walk && !exact) });
   }
 
   async getEmbeddingsByChunkIds(ids: number[], column: string = 'embedding'): Promise<Map<number, Float32Array>> {

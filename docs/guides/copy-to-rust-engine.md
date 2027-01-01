@@ -9,12 +9,7 @@ command changes nothing in it: it reads in one read-only transaction.
 
 ## Do it
 
-1. The engine needs Git 2.40 or newer (`git --version`). Debian 12 and Ubuntu 22.04 come with an older one. The first command that needs the engine's program fetches it (`gbrain engine install rust-next` does only that). A release that has none says so. Then build it from a checkout of this repository, of the same release as your `gbrain`:
-
-   ```bash
-   cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo.toml -p gbrain-query --bin gbrain-engine
-   export GBRAIN_RUST_NEXT_BIN="$PWD/rust-next/stage1-integrated/target/release/gbrain-engine"
-   ```
+1. The engine needs Git 2.40 or newer (`git --version`). Debian 12 and Ubuntu 22.04 come with an older one. The first command that needs the engine's program fetches it (`gbrain engine install rust-next` does only that), for [Mac and Linux](rust-engine.md#the-engines-program). To use one that you built, see [the reference](../reference/engines-internals.md#the-rust-next-engine-a-preview).
 
 2. Copy, where `~/.gbrain/config.json` names the Postgres brain. The folder is new, and only you can open it. It holds your whole brain, private pages included, so
    treat it like the brain itself.
@@ -47,7 +42,7 @@ With that home, `gbrain query`, `search`, `recall`, `get`, `put`, `edit`, `delet
   A private fact is replaced only by a private one, as everywhere on this engine: `correct` sees to that, and `remember` needs `visibility: private`.
   If the page without a file has the words in its text too, they stay there, and `forget` says so. What you put right about such a page stands on `memory/unattributed` or a private page; if no table can name the page (`people/müller`), only the fact's own words say whom it's about, and the answer says that.
 - **A page that has no file can be found and read, but not changed.** The end of the copy counts them and says why: a name that can't be a file's name (`people/müller`, `calendar:event-1`), fields that can't be written as they are, or a broken facts or takes table in an open page.
-- **To back up a copy, back up its whole folder,** not only `files`. The engine can't make `records.redb` again from the repositories, because they don't have everything that came from Postgres, and `gbrain-engine backup` refuses a copy for the same reason.
+- **To back up a copy,** use `gbrain engine backup`, as for [any brain on this engine](rust-engine-backups.md). The engine can't make `records.redb` again from the repositories, because they don't have everything that came from Postgres.
 - **A page that was deleted in Postgres** can't be restored in the copy. Its name is free there.
 - **`gbrain pages move` takes along all that came with a page:** its facts, takes, links, entries and older versions, also those that no file has. If only the brain's owner could read
   the source it leaves, because the source isn't federated or is somebody's private one, the page is marked private unless you add `--open`. Its older versions and all facts, takes, links and entries that its file doesn't have, or that say more than it does, stay private with `--open` too. Git takes the page before the command answers. If it can't, because of another file of that name in the new source's folder or a merge that isn't finished there, nothing moves.
@@ -62,8 +57,8 @@ stays beside its page, fact or source as the row it was, for the brain's owner o
   with its number of rows. To copy the rest, name them: `--leave-out tasks,connections`.
 - **Tables that gbrain didn't make**, such as those of another program in the same database. The command stops and names each one. With `--leave-out other-tables` they stay where they are, and the end lists them.
 - **Pages, folders or members limited to certain readers.** Such a brain is refused, because the copy knows open pages and private ones, nothing between. With `--limited-as-private` it is copied, and
-  what is limited becomes private there: only the brain's owner reads such a page, what was made from it, and its facts. A member who reads only pages that name him is disabled in the copy. The folder rules are kept for the owner
-  and close nothing there, so a page saved into such a folder later is open unless you mark it private. In Postgres nothing changes. A folder that is being closed right now, or an unfinished handover, is always refused.
+  what is limited becomes private there: only the brain's owner reads such a page, what was made from it, and its facts. A member who reads only pages that name him is disabled in the copy. The folder rules are kept for the owner,
+  and a page that is saved into such a folder later is private too. In Postgres nothing changes. A folder that is being closed right now, or an unfinished handover, is always refused.
 - **Logs, jobs, caches and settings.** Only Postgres needs them. The end lists them by name, and gives the search settings that the copy knows too, such as the search mode and the reranker, as `gbrain config set` commands to run with the copy's home. Without them a reranker you turned off is on in the copy once its key is there.
 
 Some things are different in the copy, and the end counts them where there are any. None of them shows anybody more than Postgres does:
@@ -87,5 +82,7 @@ wants an empty folder.
 `gbrain engine compare --to ~/brain-copy` does the comparison again later. A Postgres brain that has changed since the copy shows as different: there is no
 sync between the two. So does a copy in which you have changed something: the pages you changed are the ones it names. `--json` answers in JSON, for both commands.
 The result is also in the file `compared` in the copy's folder: a comparison of a big brain takes hours, and there it is whatever happens to the command that shows it.
+
+If the disk gets full, it stops with `disk_full` while 256 MB are still free, because your Postgres brain may be on the same disk. It says how much it needs to go on. Make room and run the same command again, or delete the folder.
 
 To undo it, delete the folder. Nothing else was changed.

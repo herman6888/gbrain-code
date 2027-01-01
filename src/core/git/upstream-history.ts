@@ -14,6 +14,7 @@ import { shellQuote } from '../agent-output.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { git } from './git-run.ts';
 import { absGitPath } from './index-restore.ts';
+import { normalizeGitRemoteUrl } from './remote-origin.ts';
 
 /** Runs git in the checkout; a non-zero exit outside `expected` throws. */
 export type GitRead = (args: string[], ...expected: number[]) => Promise<{ stdout: string }>;
@@ -46,21 +47,52 @@ const hadRefs = (trackingRef: string): string[] => {
   const name = /:|\/\/|\/\./.test(trackingRef) || !trackingRef.startsWith('refs/remotes/') ? `url-${createHash('sha256').update(trackingRef).digest('hex').slice(0, 32)}` : trackingRef.slice('refs/remotes/'.length);
   return [`refs/gbrain/had/${name}`, `refs/worktree/gbrain/had/${name}`];
 };
+/**
+ * Every note on the remote branch, whoever wrote it, as patterns for git for-each-ref. Beside the two above, each kind in a ref of its own, so that none
+ * overwrites another: `known-…` say what the brain's database knows; the Rust engine keeps `had`, `remotes` (what it fetched) and `unknown`
+ * (where the local branch was when nobody knew what the remote had had). Once a history is settled, what they say does no harm.
+ */
+const noted = (trackingRef: string): string[] => ['refs/gbrain/*/', 'refs/worktree/gbrain/*/'].map(kind => hadRefs(trackingRef)[0]!.replace('refs/gbrain/had/', kind));
+export function* notedTips(trackingRef: string): GitAsk<string[]> {
+  return lines((yield ['for-each-ref', '--format', '%(objectname)', ...noted(trackingRef)]).stdout).filter(isSha);
+}
+/** Notes what the brain's database knows, before a push looks at the notes: each commit that no other one contains. Older notes go only when a newer one contains them. */
+export function* noteFromDatabase(trackingRef: string, known: readonly string[]): GitAsk<void> {
+  const own = hadRefs(trackingRef)[1]!, quietly = ['-c', 'core.hooksPath=/dev/null', 'update-ref'];
+  const before = new Map(lines((yield ['for-each-ref', '--format', '%(refname) %(objectname)', own.replace('/had/', '/known-*/')]).stdout).filter(Boolean).map(line => line.split(' ') as [string, string]));
+  const all = [...new Set([...known, ...before.values()])];
+  if (!all.length) return;
+  const here = lines((yield ['rev-list', '--no-walk', '--ignore-missing', ...all]).stdout).filter(isSha);
+  const newest = here.length > 1 ? lines((yield ['merge-base', '--independent', ...here]).stdout).filter(isSha) : here;
+  const refs = new Map(newest.map(sha => [own.replace('/had/', `/known-${sha}/`), sha]));
+  let areThere = refs.size > 0;
+  for (const [ref, sha] of refs) if (!before.has(ref)) areThere = (yield [...quietly, ref, sha]).code === 0 && areThere;
+  if (areThere) for (const [ref, sha] of before) if (!refs.has(ref) && here.includes(sha)) yield [...quietly, '-d', ref];
+}
+/** Before another engine takes over: every worktree of the repository can read what the Rust engine noted in this one, on every branch. */
+export function* shareNotes(): GitAsk<void> {
+  const own = (yield ['for-each-ref', '--format', '%(objectname) %(refname)', ...['had', 'remotes', 'unknown'].map(kind => `refs/worktree/gbrain/${kind}`)]).stdout;
+  for (const line of lines(own).filter(Boolean)) {
+    const [sha, ref] = line.split(' ') as [string, string];
+    yield ['-c', 'core.hooksPath=/dev/null', 'update-ref', ref.replace('refs/worktree/gbrain/', 'refs/gbrain/rust-'), sha];
+  }
+}
 /** Notes `sha` as what the remote branch has; a note that fails costs only the record. */
 export function* noteUpstream(trackingRef: string, sha: string): GitAsk<void> {
   for (const ref of hadRefs(trackingRef)) yield ['-c', 'core.hooksPath=/dev/null', 'update-ref', ref, sha];
 }
 
-/** Whether `remote` is pushed to at another URL than it is fetched from: what a push put there says nothing about what the fetched repository has. */
+/** A repository by its host and path, whatever the scheme, user, port or ending of the URL. */
+const repositoryName = (url: string) => normalizeGitRemoteUrl(url).replace(/^([^/:]+):\d+\//, '$1/') || url;
+/** Whether no push to `remote` reaches the repository it is fetched from: what a push put elsewhere says nothing about what the fetched repository has. */
 export function* pushesElsewhere(remote: string): GitAsk<boolean> {
   const fetched = (yield ['remote', 'get-url', '--', remote]).stdout.trim();
-  return (yield ['remote', 'get-url', '--push', '--all', '--', remote]).stdout.trim() !== fetched;
+  return !(yield ['remote', 'get-url', '--push', '--all', '--', remote]).stdout.trim().split('\n').some(url => repositoryName(url.trim()) === repositoryName(fetched));
 }
 
 /** Every commit the remote branch behind `trackingRef` is recorded at: its reflog, the reflog file's first and last lines, and gbrain's own note. */
 function* loggedTips(trackingRef: string, onlyFetched = false): GitAsk<string[]> {
-  const had: string[] = [];
-  for (const ref of hadRefs(trackingRef)) had.push((yield ['rev-parse', '--verify', '-q', ref]).stdout.trim());
+  const had = yield* notedTips(trackingRef);
   if (onlyFetched) return [...had, ...(yield ['log', '-g', '-n', '1000', '--format=%H %gs', trackingRef, '--']).stdout.split('\n')
     .filter(line => !line.includes(' update by push')).map(line => line.split(' ')[0]!)].filter(isSha);
   const logged = lines((yield ['log', '-g', '-n', '1000', '--format=%H', trackingRef, '--']).stdout);
@@ -129,7 +161,9 @@ export function* upstreamReplaced(there: string | null, head: string, held: read
   const last = onlyHere.find(sha => old.has(sha));
   if (!last) return null;
   const since = yield* listed(head, `^${last}`, `^${there}`);
-  return { there, last, head, since: since.some(sha => old.has(sha)) ? null : since.length };
+  // Commits up to one that is only known to have been here may never have been sent, so no command may leave them out.
+  const wasHere = (yield ['for-each-ref', '--format', '%(refname)', '--contains', last, 'refs/worktree/gbrain/unknown', 'refs/gbrain/rust-unknown']).stdout.trim() !== '';
+  return { there, last, head, since: wasHere || since.some(sha => old.has(sha)) ? null : since.length };
 }
 
 /** The refusal for a remote whose history was replaced: what happened, and the owner's two ways on. */
@@ -152,7 +186,7 @@ export function upstreamReplacedError(at: Omit<UpstreamBranch, 'trackingRef'>, r
   const how = r.there ? `${takeOver} Or, if what was taken out should be there again, run ${shellQuote(back)}.` : `If the branch should be there again, run ${shellQuote(back)} once.`;
   return opError('upstream_rewritten', what, `Ask the owner first. ${how}`, { detail: JSON.stringify({ upstream: name, ...r }),
     fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: false, argv: over ?? (r.there ? ['git', '-C', at.root, 'log', '--oneline', `${r.there}..${at.branch}`] : back),
-      why: over ? 'Takes over the history the remote has now and keeps the commits made here since.' : r.there ? 'Read-only: lists the commits this checkout has and the remote does not.' : 'Creates the branch again with this checkout\'s history.',
+      why: over ? 'Takes over the history the remote has now and keeps the commits made here since.' : r.there ? 'Read-only: lists the commits this checkout has and the remote does not.' : 'Creates the branch again with this checkout\'s history, and with what somebody took out by deleting it.',
       user_message: `${what} ${how}`, docs: 'docs/guides/shared-checkout-git.md#upstream_rewritten' } });
 }
 
@@ -168,7 +202,7 @@ export function refuseReplaced(at: UpstreamBranch, r: UpstreamReplaced): Operati
 }
 
 /** A replaced remote history nobody has settled yet, with the refusal that names the ways on; null once the local branch lacks what was taken out, or the remote has it again. */
-export function readUpstreamReplaced(root: string): { since: string; branch: string; refusal: OperationError } | null {
+export function readUpstreamReplaced(root: string): { since: string; branch: string; refusal: OperationError; settle?: string } | null {
   try {
     const path = absGitPath(root, REPLACED_STATE_NAME);
     if (!existsSync(path)) return null;
@@ -176,7 +210,10 @@ export function readUpstreamReplaced(root: string): { since: string; branch: str
     const has = (sha: string, tip: string) => git(root, ['merge-base', '--is-ancestor', sha, tip]).code === 0;
     const now = git(root, ['rev-parse', '--verify', '-q', at.trackingRef]).stdout.trim();
     if (!has(r.last, at.branch) || (now !== tracking && has(r.last, now))) return null;
-    return { since, branch: at.branch, refusal: upstreamReplacedError({ ...at, root }, r) };
+    // Pushing a deleted branch back leaves no trace here when nothing was saved since; gbrain's own push asks the remote.
+    const unseen = !r.there && git(root, ['rev-parse', '--verify', '-q', `refs/heads/${at.branch}`]).stdout.trim() === now;
+    return { since, branch: at.branch, refusal: upstreamReplacedError({ ...at, root }, r),
+      ...(unseen ? { settle: `If the branch is there again already, run ${shellQuote(['gbrain', 'git', 'commit-push', '--push-only', '--keep-checkout', '--path', root])}: it checks and ends this message.` } : {}) };
   } catch { return null; } // silent-read-ok: the parked effect's own code still says it, and the next push refuses and writes the file again
 }
 export function clearUpstreamReplaced(root: string): void { rmSync(absGitPath(root, REPLACED_STATE_NAME), { force: true }); }

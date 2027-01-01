@@ -42,6 +42,7 @@ import { atomRetirementPurgeHold } from '../persistence/atom-retirement-hold.ts'
 import { derivedRetirementPurgeHold } from '../persistence/derived-retirement-hold.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+import { LINKS_MARKED_SINCE_SQL } from '../closed-mark.ts';
 import { frontmatterWhereFragment } from '../search/frontmatter-where.ts';
 import { quoteIdentifier, resolveWriteColumnFromConfigRows } from '../search/embedding-column.ts';
 import { pickCanonicalOrigin } from '../persistence/origin-guard.ts';
@@ -578,6 +579,9 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       : slugPrefix
       ? sqlFragment`AND p.slug LIKE ${slugPrefix.replace(/[\\%_]/g, (c) => '\\' + c) + '%'} ESCAPE '\\'`
       : sqlFragment``;
+    const patternCondition = filters?.slugPatterns?.length
+      ? sqlFragment` AND p.slug LIKE ANY(${filters.slugPatterns.map(pattern => pattern.replace(/[\\%_]/g, (c) => '\\' + c).replaceAll('*', '%'))}::text[])`
+      : sqlFragment``;
     // Search fallbacks must exclude before LIMIT: post-filtering can lose the
     // entire evidence floor when newer excluded pages occupy every slot.
     const excludedSlugs = filters?.excludeSlugPrefixes?.filter(prefix => prefix.length > 0) ?? [];
@@ -586,7 +590,9 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       : sqlFragment``;
     // #6500 slug keyset (single-source contract, see PageFilters.slugAfter).
     const slugAfterCondition = filters?.slugAfter !== undefined
-      ? sqlFragment`AND p.slug > ${filters.slugAfter}`
+      ? filters.slugAfterSource !== undefined
+        ? sqlFragment`AND (p.slug, p.source_id) > (${filters.slugAfter}::text, ${filters.slugAfterSource}::text)`
+        : sqlFragment`AND p.slug > ${filters.slugAfter}`
       : sqlFragment``;
     // v0.31.12 + v0.34.1 (#876, D9): scope to a single source OR an array
     // of sources. When BOTH are set, the array wins (federated semantics
@@ -629,7 +635,7 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       const { rows } = await exec.run(sqlFragment`
         SELECT ${columns}, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso FROM pages p
         ${tagJoin}
-        WHERE ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${typeCondition} ${tagCondition} ${updatedCondition} ${slugCondition}${excludedSlugCondition} ${slugAfterCondition} ${sourceCondition} ${deletedCondition} ${privateCondition}${trustCondition} ${effectiveAfterCondition} ${effectiveBeforeCondition}${whereCondition}
+        WHERE ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${typeCondition} ${tagCondition} ${updatedCondition} ${slugCondition}${patternCondition}${excludedSlugCondition} ${slugAfterCondition} ${sourceCondition} ${deletedCondition} ${privateCondition}${trustCondition} ${effectiveAfterCondition} ${effectiveBeforeCondition}${whereCondition}
         ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}
       `);
       if (!filters?.listColumnsOnly && !filters?.omitBodies) {
@@ -897,16 +903,16 @@ export async function resolveSlugs(
 /**
  * #9295: `producers` limits the wanted rows to the producers the caller's sweep re-resolves. A body-only sweep cannot
  * settle a frontmatter row, so counting one made the page stale after every sweep; the row stays unchecked and a
- * frontmatter sweep still finds it.
+ * frontmatter sweep still finds it. `origins` narrows the wanted rows (alias `w`) to the origins the caller asks about.
  */
-function wantedOriginIsStale(producers?: readonly string[]) {
-  const producer = producers ? sqlFragment` AND w.producer = ANY(${[...producers]}::text[])` : sqlFragment``;
+function wantedOriginIsStale(producers?: readonly string[], origins: SqlFragment = sqlFragment``) {
+  const only = sqlFragment`${producers ? sqlFragment` AND w.producer = ANY(${[...producers]}::text[])` : sqlFragment``}${origins}`;
   return sqlFragment`id IN (SELECT w.origin_page_id FROM wanted_links w
       JOIN pages t ON t.source_id = w.target_source_id AND t.slug = w.target_ref AND t.deleted_at IS NULL
-      WHERE t.updated_at > w.checked_at${producer}
+      WHERE t.updated_at > w.checked_at${only}
     UNION SELECT w.origin_page_id FROM wanted_links w
       JOIN pages t ON t.source_id = w.target_source_id AND regexp_replace(t.slug, '^.*/', '') = w.target_ref AND t.deleted_at IS NULL
-      WHERE w.ref_kind = 'name' AND t.updated_at > w.checked_at${producer})`;
+      WHERE w.ref_kind = 'name' AND t.updated_at > w.checked_at${only})`;
 }
 
 /**
@@ -927,8 +933,8 @@ type StaleOpts = { sourceId?: string; slugs?: readonly string[]; versionTs?: str
  * reconsidering blocked pages. `held` (GBRA-130 A-1) excludes or selects pages
  * whose link extraction is held (linkExtractionHeld); managed extraction excludes them.
  */
-function stalePagesWhere(opts?: StaleOpts) {
-  const wanted = wantedOriginIsStale(opts?.wantedProducers);
+function stalePagesWhere(opts?: StaleOpts, origins?: SqlFragment) {
+  const wanted = wantedOriginIsStale(opts?.wantedProducers, origins);
   const version = opts?.versionTs
     ? sqlFragment`(links_extracted_at IS NULL OR links_extracted_at < ${opts.versionTs}::timestamptz OR updated_at > links_extracted_at OR ${wanted})`
     : sqlFragment`(links_extracted_at IS NULL OR updated_at > links_extracted_at OR ${wanted})`;
@@ -985,21 +991,29 @@ export async function listStalePagesForExtraction(exec: ScopedRead, opts: {
   held?: 'exclude';
   wantedProducers?: readonly string[];
 }): Promise<StalePageRow[]> {
-    const afterClause = opts.afterPageId != null ? sqlFragment` AND id > ${opts.afterPageId}` : sqlFragment``;
     // #1768: project a deterministic full-µs UTC string alongside updated_at.
     // to_char (not ::text — DateStyle-fragile) so extractStaleFromDB can stamp
     // links_extracted_at = the exact updated_at and the staleness predicate clears.
     // A segmented page is listed like an inline one (count and list share
     // stalePagesWhere): its body columns are NULL, so every extractor reads
     // its snapshot and, for a segmented page, the body block by block.
-    const { text, params } = renderFragment(sqlFragment`SELECT id, slug, source_id, type, title, compiled_truth, timeline, frontmatter, updated_at,
+    // The listing goes through the ids in growing steps and judges only the wanted links of the step's pages: a drain
+    // asks for one small batch after another, and each used to judge every wanted link of the brain.
+    const found: StalePageRow[] = [];
+    let last: number | null = null;
+    for (let after = opts.afterPageId ?? 0, step = opts.batchSize * 20; ; after += step, step *= 8) {
+      const origins = sqlFragment` AND w.origin_page_id > ${after}::bigint AND w.origin_page_id <= ${after + step}::bigint`;
+      const { text, params } = renderFragment(sqlFragment`SELECT id, slug, source_id, type, title, compiled_truth, timeline, frontmatter, updated_at,
                 to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
            FROM pages
-           WHERE ${stalePagesWhere(opts)}${afterClause}
+           WHERE ${stalePagesWhere(opts, origins)} AND id > ${after}::bigint AND id <= ${after + step}::bigint
            ORDER BY id
-           LIMIT ${opts.batchSize}`);
-    const { rows } = await exec.unsafe(text, params);
-    return rows.map(rowToStalePage);
+           LIMIT ${opts.batchSize - found.length}`);
+      found.push(...(await exec.unsafe(text, params)).rows.map(rowToStalePage));
+      if (found.length >= opts.batchSize) return found;
+      last ??= Number((await exec.unsafe<{ last: number | null }>('SELECT max(id) AS last FROM pages', [])).rows[0]?.last ?? 0);
+      if (after + step >= last) return found;
+    }
   }
 
 export async function markPagesExtractedBatch(
@@ -1017,8 +1031,9 @@ export async function markPagesExtractedBatch(
     // can surface a wrong-source shortfall instead of claiming success while
     // every ref missed.
     // #5761: a stamped page's links were published, so its attendance marker (and GBRA-130's failure record) clears with the watermark.
+    // A page read now holds marked links (closed-mark.ts), however old its content is; an edit made since is later than that time too.
     const result = await exec.run(sqlFragment`
-      UPDATE pages p SET links_extracted_at = v.ts::timestamptz,
+      UPDATE pages p SET links_extracted_at = GREATEST(v.ts::timestamptz, ${trustedSql(LINKS_MARKED_SINCE_SQL)}),
         links_attendance_blocked_revision = NULL, links_attendance_blocked_at = NULL, links_extract_failure = NULL
       FROM unnest(${slugs}::text[], ${srcs}::text[], ${tss}::text[]) AS v(slug, source_id, ts)
       WHERE p.slug = v.slug AND p.source_id = v.source_id

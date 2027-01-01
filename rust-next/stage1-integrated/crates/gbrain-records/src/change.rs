@@ -732,7 +732,9 @@ impl Writer<'_> {
         let from = new.taken_from.iter();
         let from = from.filter(|o| !same_text.is_some_and(|s| s.taken_from.contains(o)));
         self.made_from(Made::page(id), from)?;
-        self.put_saved(id, Some(Saved::of(new)))
+        self.origin_changes(id, old, Some(new))?;
+        let closed = self.r.saved(id)?.is_some_and(|s| s.closed);
+        self.put_saved(id, Some(Saved { closed, ..Saved::of(new) }))
     }
     /// This page isn't the reason any more that its name is private. An older one of that name can be.
     fn not_private(&mut self, source: &str, slug: &str, page: u64) -> Result<()> {
@@ -779,7 +781,14 @@ impl Writer<'_> {
         for item in items_of(page) {
             texts.push(purged_there(&self.r.names, &page.source, &item));
         }
+        texts.extend(self.purged_itself(id, page));
         texts.iter().try_for_each(|k| self.note(k, lsn))
+    }
+    /// What says that this page itself was purged, whatever it was called and said before. For a backup of this store that still has it. After a restore
+    /// another page can get its number, but it's made at another time.
+    pub(crate) fn purged_itself(&self, id: u64, page: &Page) -> Option<Vec<u8>> {
+        let it = [&*format!("{:x}", self.made), &id.to_string(), &page.created_at];
+        (!page.created_at.is_empty()).then(|| key(PURGED, &[&self.r.names.hash(&[&["purged itself"], &it[..]].concat())]))
     }
 
     /// Removes a page's text, versions, links, entries, takes and facts, and what the brain made from its words elsewhere. Pages it made are deleted for
@@ -829,6 +838,7 @@ impl Writer<'_> {
     }
     /// Nothing finds it by its names any more.
     pub(crate) fn leaves_its_names(&mut self, id: u64, old: &Page, links_stay: bool) -> Result<()> {
+        self.origin_changes(id, Some(old), None)?;
         for slug in names_of(old) {
             let name = self.r.names.name(&old.source, slug);
             self.unnote(&key(NAME, &[&name, &id.to_be_bytes()]))?;

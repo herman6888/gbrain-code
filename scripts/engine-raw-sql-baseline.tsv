@@ -48,7 +48,7 @@ src/commands/doctor/checks/attest-read-access.ts	execute_raw	1
 src/commands/doctor/checks/calibration.ts	execute_raw	10
 src/commands/doctor/checks/captured-facts.ts	execute_raw	1
 src/commands/doctor/checks/connectors.ts	execute_raw	1
-src/commands/doctor/checks/consolidation-cycle.ts	execute_raw	2
+src/commands/doctor/checks/consolidation-cycle.ts	execute_raw	3	+1 repeatedPhaseFailures: one read of minion_jobs for sources whose autopilot cycles keep failing at one phase; no typed engine method reads job outcomes by source
 src/commands/doctor/checks/content-quality.ts	execute_raw	9
 src/commands/doctor/checks/conversation-outcomes.ts	execute_raw	3
 src/commands/doctor/checks/coordination-lock.ts	execute_raw	1
@@ -1097,6 +1097,7 @@ src/core/repair/frontmatter.ts	execute_raw	7
 src/core/repair/ghost-pages.ts	execute_raw	1
 src/core/repair/label-write.ts	execute_raw	1
 src/core/repair/legacy-twins.ts	execute_raw	9
+src/core/repair/long-numbers.ts	execute_raw	11	gbrain repair long-numbers: the scan in groups of 1,000 pages, the bulk write of numbers under a revision check and the marks it carries; used nowhere else
 src/core/repair/loop-facts.ts	execute_raw	2
 src/core/repair/lost-fence-rows.ts	execute_raw	10
 src/core/repair/missing-tables.ts	execute_raw	2

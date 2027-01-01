@@ -347,6 +347,7 @@ test/release-workflow.test.ts	release.yml publish-template skip is visible (D-10
 test/release-workflow.test.ts	release.yml ships no Rust engine addon	1	readFileSync
 test/release-workflow.test.ts	release.yml ↔ ML-DSA-65 offline release signing (GST-5003)	4	readFileSync
 test/release-workflow.test.ts	release.yml ↔ binary-self-update asset contract	15	readFileSync
+test/release-workflow.test.ts	release.yml ↔ the program of the opt-in Rust engine	2	readFileSync
 test/release-workflow.test.ts	what a release runs never comes from the shared Actions cache	0	readFileSync
 test/release-workflow.test.ts	which release GitHub calls Latest	3	readFileSync
 test/remediation-command-resolution.test.ts	#3697 — remediation text resolves against the live CLI surface	5	readFileSync
@@ -355,7 +356,7 @@ test/resolver.test.ts	RESOLVER.md trigger round-trip (D5/C)	2	readFileSync
 test/resolver.test.ts	Skill example-name validator (D13)	4	readFileSync
 test/retrieval-reflex-recipe-routing.test.ts	retrieval-reflex recipe routing is MECE with the query skill (#4292)	5	readFileSync
 test/runtime-version.test.ts	stated Bun floor	2	readFileSync
-test/rust-next-program.test.ts	a brain whose engine still runs from before an upgrade	4	bun-file
+test/rust-next-program.test.ts	a brain whose engine still runs from before an upgrade	5	bun-file
 test/rust-next-query-engine.test.ts	(file-level)	4	readFileSync
 test/schema-bootstrap-coverage.test.ts	(file-level)	15	source-surface-helper
 test/schema-pack-unify-types-handler.test.ts	#1575 unify-types worker dry-run default	1	source-surface-helper
@@ -384,6 +385,9 @@ test/scripts/ci-artifact-retries.test.ts	a dropped connection to the artifact se
 test/scripts/ci-bounded-run.test.ts	(file-level)	7	readFileSync
 test/scripts/ci-doc-deletion-guard.test.ts	workflow contract (.github/workflows/fix-wave-gate.yml)	3	readFileSync
 test/scripts/ci-executed-counts.test.ts	CLI	2	readFileSync
+test/scripts/ci-fast-pass.test.ts	fast file selection	3	readFileSync
+test/scripts/ci-fast-pass.test.ts	fast pass in test.yml	8	readFileSync
+test/scripts/ci-fast-pass.test.ts	the unit shards still run every file	1	readFileSync
 test/scripts/ci-gates.test.ts	CI execution evidence	11	readFileSync
 test/scripts/ci-gates.test.ts	test:full exit status	0	readFileSync
 test/scripts/ci-hydrate-admin-dist.test.ts	#6756 ci:local hydrates the admin/dist volume from the worktree	7	readFileSync
@@ -431,12 +435,15 @@ test/scripts/nightly-e2e.test.ts	full E2E shard classification (#6040)	2	readFil
 test/scripts/nightly-e2e.test.ts	nightly E2E scheduling	4	readFileSync
 test/scripts/nightly-e2e.test.ts	order hunt sharding	1	readFileSync
 test/scripts/nightly-issue.test.ts	.github/nightly-known-red.tsv	2	readFileSync
+test/scripts/nightly-issue.test.ts	a previously failing job under another name	8	readFileSync
 test/scripts/nightly-issue.test.ts	master-red: push-to-master runs	30	readFileSync
 test/scripts/nightly-issue.test.ts	nightly-watch coverage ratchet	2	readFileSync
-test/scripts/nightly-issue.test.ts	nightly-watch incidents	11	readFileSync
+test/scripts/nightly-issue.test.ts	nightly-watch incidents	6	readFileSync
 test/scripts/nightly-issue.test.ts	nightly-watch routing and guard	9	readFileSync
 test/scripts/nightly-issue.test.ts	operator messages carry docs anchors that resolve	1	readFileSync
 test/scripts/openclaw-cell-receipts.test.ts	(file-level)	2	readFileSync
+test/scripts/openclaw-publish.test.ts	publish-openclaw.yml	3	readFileSync
+test/scripts/openclaw-publish.test.ts	what is published	4	readFileSync
 test/scripts/postgres-lane-coverage.test.ts	check-postgres-lane-coverage.ts	9	readFileSync
 test/scripts/postgres-unit-arms.test.ts	postgres-unit-arms list	14	readFileSync
 test/scripts/pregate-remote-gate.test.ts	.gstack policy floor	1	readFileSync
@@ -455,10 +462,9 @@ test/scripts/release-restamp.test.ts	release:unstamp and merge: direct	7	readFil
 test/scripts/require-executed-tests.test.ts	require-executed-tests	9	readFileSync
 test/scripts/run-verify-parallel.test.ts	guard registration ⇒ execution coverage	1	readFileSync
 test/scripts/run-verify-parallel.test.ts	run-verify-parallel.sh — no-timeout-binary fallback rc capture (regression)	17	readFileSync
-test/scripts/rust-next-workflow.test.ts	rust-next.yml path scoping and durability jobs	3	readFileSync
+test/scripts/rust-next-workflow.test.ts	rust-next.yml path scoping and durability jobs	4	readFileSync
 test/scripts/scale-trend.test.ts	(file-level)	6	readFileSync
 test/scripts/semgrep-workflow.test.ts	.github/workflows/semgrep.yml contract	4	readFileSync
-test/scripts/serial-files.test.ts	scripts/serial-files.tsv (serial lane manifest)	5	readFileSync
 test/scripts/silent-read-catches.test.ts	what counts	10	readFileSync
 test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	3	readFileSync
 test/scripts/stable-daily.test.ts	stable-daily.yml	2	readFileSync

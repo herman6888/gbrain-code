@@ -4,7 +4,8 @@ use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, normal, notice
 use crate::facts::{as_shown, as_the_store, saved_by_others, timeline};
 use crate::kept::with_tables_of;
 use crate::page::{
-    Mark, body, edited, is_open, mark, revision, with_mark, with_section, with_trust_of,
+    Mark, body, edited, is_open, mark, names_its_readers, revision, with_mark, with_section,
+    with_trust_of,
 };
 use crate::{Result, refuse};
 use gbrain_git::{Base, Bytes, File};
@@ -88,9 +89,10 @@ impl Ask<'_> {
             .as_ref()
             .map_or_else(|| parts(&page.seen), |b| (&*b.truth, &*b.timeline));
         let fields = &page.page.frontmatter;
+        let is_closed = self.host.store().snapshot()?.unchecked().is_closed_with_another(page.number)?;
         let mut out = json!({
             "slug": page.page.slug, "source_id": page.source, "type": page.page.kind, "title": page.page.title, "revision": revision(&page.seen),
-            "visibility": self.visibility(&page.source, page.is_private()), "frontmatter": fields,
+            "visibility": self.visibility(&page.source, page.is_private() || is_closed), "frontmatter": fields,
             "tags": fields.get("tags").cloned().unwrap_or_else(|| json!([])), "persistence": self.in_git(&page.source, &page.newest.state),
         });
         let mut notices = Vec::new();
@@ -194,11 +196,9 @@ impl Ask<'_> {
             .ok()
             .and_then(|n| all.get(n))
             .map(|c| c.text.trim());
-        // What not everybody may read is left out of a passage, so it may not be there in one piece.
-        let begins = |t: &str| whole.find(t).or_else(|| whole.find(t.lines().next()?));
-        let Some(at) = text
+        let Some((at, to)) = text
             .filter(|t| !t.is_empty())
-            .and_then(|t| Some((begins(t)?, t)))
+            .and_then(|t| place_of(whole, t))
         else {
             return refuse(
                 "revision_changed",
@@ -206,9 +206,10 @@ impl Ask<'_> {
                 "Search again and use chunk of the new citation, or read the page by lines.",
             );
         };
-        let first = whole[..at.0].matches('\n').count() + 1;
+        let first = whole[..at].matches('\n').count() + 1;
         let from = first.saturating_sub(AROUND).max(1);
-        Ok((from, first + at.1.matches('\n').count() + AROUND - from + 1))
+        let last = first + whole[at..to].matches('\n').count();
+        Ok((from, last + AROUND - from + 1))
     }
 
     /// The path of a deleted page, what it last said, and whether it was private. Hidden from whom it was hidden before.
@@ -234,18 +235,22 @@ impl Ask<'_> {
             .map(|c| c.0);
         let mut was_private = page
             .map_or(Ok(None), |p| now.unchecked().get::<Page>(p, 0))?
-            .is_some_and(|p| p.is_private());
+            .is_some_and(|p| p.is_private())
+            || access.is_closed(source, slug);
+        // What it was made from can be closed, and then so is this, without a mark.
+        let mut is_closed = page.map_or(Ok(false), |p| now.unchecked().is_closed_with_another(p))?;
         // A brain that was made again has no deleted page, and knows it from what it said.
         if let Some(text) = &last {
             was_private |= match Files.read(source, &path, text.as_bytes()) {
                 Ok(Some(t)) => {
-                    let (page, body) = (&t.content.page, &t.content.body);
-                    now.unchecked().was_private_text(source, slug, page, body)?
+                    let (said, body) = (&t.content.page, &t.content.body);
+                    is_closed |= now.unchecked().is_closed(page.unwrap_or_default(), said)?;
+                    now.unchecked().was_private_text(source, slug, said, body)?
                 }
                 _ => now.unchecked().has_private_texts(source, slug)?,
             };
         }
-        let may = |text: &String| self.owns(&access, source) || !was_private && is_open(text);
+        let may = |text: &String| self.owns(&access, source) || !was_private && !is_closed && is_open(text);
         Ok(last.filter(may).map(|text| (path, text, was_private)))
     }
     fn get_deleted(&self, slug: &str) -> Result<Value> {
@@ -310,8 +315,15 @@ impl Ask<'_> {
     pub(crate) fn changed(&self, source: String, slug: &str, old: Option<&Shown>, new: &str, is_entry: bool) -> Result<Plan> {
         let was = old.map(|o| o.file.as_str());
         let all_private = self.is_all_private(&source);
-        if all_private && mark(new) == Mark::World {
-            return self.stays_closed(&source);
+        let slug = old.map_or(slug, |o| &o.page.slug);
+        let is_closed = self.access().is_closed(&source, slug);
+        if mark(new) == Mark::World {
+            if all_private {
+                return self.stays_closed(&source);
+            }
+            if is_closed {
+                return self.is_ruled(slug);
+            }
         }
         let was_private = old.is_some_and(Shown::is_private);
         let (new, mut notices) = old.map_or_else(
@@ -331,7 +343,7 @@ impl Ask<'_> {
                 "Send each table with the rows that everybody may read, or without rows. get_page gives them with include_content: true.",
             );
         }
-        let kept = with_mark(was_private || all_private, new)?;
+        let kept = with_mark(was_private || all_private || is_closed, new)?;
         let is_kept = mark(&kept) != mark(new);
         let file = match was {
             Some(was) if !self.owns(&self.access(), &source) => saved_by_others(was, &kept, is_entry)?,
@@ -342,12 +354,21 @@ impl Ask<'_> {
         if is_private {
             self.check_private(&self.access(), &source)?;
         }
-        let slug = old.map_or(slug, |o| &o.page.slug);
         let mut answer = json!({
             "slug": slug, "status": "created_or_updated", "revision": revision(&self.seen(&source, &file)), "noop": false,
             "visibility": self.visibility(&source, is_private),
         });
-        if is_kept {
+        if is_closed && !was_private {
+            notices.push(notice(
+                "visibility_kept",
+                "The page is private, because a folder rule covers its name. The brain has that rule from the time before it moved to this engine."
+            ));
+        } else if is_private && names_its_readers(new) {
+            notices.push(notice(
+                "visibility_kept",
+                "The page is private, because it has a list of readers in readable_by, and on this engine only its owner reads such a page. To open it, take that line out and say `visibility: world`."
+            ));
+        } else if is_kept {
             notices.push(notice(
                 "visibility_kept",
                 "The page is private and stays private. A text without the mark doesn't lift it: only `visibility: world` between the --- lines does."
@@ -475,7 +496,11 @@ impl Ask<'_> {
             if self.host.went_elsewhere(&source, &path)? {
                 return not_there(&slug);
             }
-            let text = with_mark(was_private, &text)?;
+            let is_closed = self.access().is_closed(&source, &slug);
+            let text = match with_mark(was_private || is_closed, &text)? {
+                text if is_closed && is_open(&text) => return self.is_ruled(&slug),
+                text => text,
+            };
             let is_private = !is_open(&text);
             let answer = json!({ "slug": slug, "status": "restored", "revision": revision(&self.seen(&source, &text)), "noop": false, "visibility": self.visibility(&source, is_private) });
             Ok(Plan {
@@ -675,5 +700,69 @@ impl Ask<'_> {
         Ok(Some(
             json!({ "slug": slug, "held": held.map(seen), "before": before.map(seen), "now": now.map(|n| n.seen), "revision": revision }),
         ))
+    }
+}
+
+/// Where a page has this passage: its first byte and the one after its last.
+fn place_of(whole: &str, passage: &str) -> Option<(usize, usize)> {
+    if let Some(at) = whole.find(passage) {
+        return Some((at, at + passage.len()));
+    }
+    // Code that was cut at its functions has other blanks than its page, and a line above it that says where it is from, such as
+    // `[Rust] src/lib.rs:12-40 function add`.
+    let dense = |t: &str| -> (String, Vec<usize>) {
+        let (mut text, mut places) = (String::new(), Vec::new());
+        for (at, c) in t.char_indices().filter(|c| !c.1.is_whitespace()) {
+            text.push(c);
+            places.extend(std::iter::repeat_n(at, c.len_utf8()));
+        }
+        (text, places)
+    };
+    let (page, places) = dense(whole);
+    let find = |t: &str| {
+        let t = dense(t).0;
+        let at = page.find(&t).filter(|_| !t.is_empty())?;
+        let last = places[at + t.len() - 1];
+        Some((places[at], last + whole[last..].chars().next()?.len_utf8()))
+    };
+    let (first, rest) = passage.split_once('\n').unwrap_or((passage, ""));
+    if let Some(found) = find(passage) {
+        return Some(found);
+    }
+    if says_where(first) {
+        return find(rest);
+    }
+    // What not everybody may read is left out of a passage, so it may not be there in one piece. Then its first line says where it is, if only one does.
+    let at = whole.find(first)?;
+    let is_only = !whole[at + first.len()..].contains(first);
+    let below = passage.matches('\n').count();
+    let mut ends = whole[at..].match_indices('\n').map(|n| at + n.0);
+    is_only.then(|| (at, ends.nth(below).unwrap_or(whole.len())))
+}
+fn says_where(line: &str) -> bool {
+    line.starts_with('[')
+        && line.split(' ').any(|word| {
+            let lines = word.rsplit_once(':').and_then(|w| w.1.split_once('-'));
+            let is_number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+            lines.is_some_and(|(a, b)| is_number(a) && is_number(b))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place_of;
+    #[test]
+    fn a_passage_is_found_where_its_page_has_it_or_nowhere() {
+        let page = "# Notes\n\n}\n\nfn add() {\n\n    1\n}\n\n}\nfn sub() {\n    \u{e9}\n}\nend\n";
+        let at = |passage: &str| place_of(page, passage).map(|(a, b)| &page[a..b]);
+        assert_eq!(at("fn sub() {"), Some("fn sub() {"));
+        assert_eq!(at("[Rust] src/lib.rs:5-8 function add\n\nfn add() {\n    1\n}"), Some("fn add() {\n\n    1\n}"));
+        assert_eq!(at("}\nfn add() {\n    1\n}"), Some("}\n\nfn add() {\n\n    1\n}"));
+        assert_eq!(at("[Rust] src/lib.rs:11-13 function sub\nfn sub() {\n\u{e9}\n}"), Some("fn sub() {\n    \u{e9}\n}"));
+        // A part that not everybody may read was left out of it.
+        assert_eq!(at("# Notes\nfn sub() {"), Some("# Notes\n"));
+        for gone in ["}\nfn other() {", "[Rust] src/lib.rs:1-2 function gone\nfn gone()", "[Rust] src/lib.rs:1-2 function gone", "nothing"] {
+            assert_eq!(at(gone), None, "{gone}");
+        }
     }
 }

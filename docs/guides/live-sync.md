@@ -452,8 +452,9 @@ until the pair gets a disposition; there is no time limit, so a pair can still
 be repaired later. Each pair names its remedy, `gbrain repair rename-identity
 --source <id> --slug <new-slug>`: preview it, and after the user agrees apply it
 to carry the old page's identity (history, links, facts) onto the new page, or
-add `--close` to release the hold without carrying it. On a managed source only
-`--close` is available (`managed_remedy_unavailable`). See
+add `--close` to release the hold without carrying it. On a managed source
+(`managed_remedy_unavailable`), and when the new page has other readers
+(`rename_readers_differ`), only `--close` is available. See
 [rename identity](repair.md#rename-identity). Restoring the old page also
 settles the pair: run
 `gbrain restore <old-slug> --source-id <id> --force` (it then lives beside the
@@ -669,6 +670,12 @@ vars — incident-time escape hatches, not everyday knobs.
    untracked — unignored scratch files and secrets included — so review
    `git status` first. Gitignored files stay excluded either way (use
    `--include-gitignored` for those).
+   If you later discard uncommitted text a sync has read (`git checkout`,
+   `git reset`), the next sync brings that page back to the committed text,
+   unless the page was changed in the brain since. The page of a file that was
+   never committed stays when the file is gone; sync names it once, and
+   `gbrain delete <slug>` removes it. A sync that was killed before it could
+   note what it read is the exception: run `gbrain sync --full` once.
 
 8. **A managed brain pulls only through `gbrain sources refresh`.** Managed
    sync never pulls (the CLI implies `--no-pull`) and a cycle asked to

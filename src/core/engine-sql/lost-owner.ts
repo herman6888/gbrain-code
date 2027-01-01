@@ -26,10 +26,12 @@ export async function lostOwnerWorktrees(exec: RawSql, host: string): Promise<st
   return (await exec.executeRaw<{ id: string }>("SELECT id::text AS id FROM persistence_worktrees WHERE owner_host_id=$1::uuid AND state<>'retired' ORDER BY id", [host])).map(row => row.id);
 }
 
-/** Whether a save, or work after a save, is claimed right now: only a running gbrain renews a claim. */
-export async function lostOwnerIsWorking(exec: RawSql, worktrees: readonly string[]): Promise<boolean> {
-  return (await exec.executeRaw(`SELECT 1 FROM persistence_requests WHERE worktree_id=ANY($1::uuid[]) AND state='running' AND claim_expires_at>now()
-    UNION ALL SELECT 1 FROM persistence_effects WHERE worktree_id=ANY($1::uuid[]) AND state='running' AND claim_expires_at>now() LIMIT 1`, [worktrees])).length > 0;
+/** How many seconds a save, or work after a save, stays claimed from now on; 0 when none is. Only a running gbrain renews a claim. */
+export async function lostOwnerClaimSeconds(exec: RawSql, worktrees: readonly string[]): Promise<number> {
+  const [row] = await exec.executeRaw<{ seconds: number }>(`SELECT COALESCE(ceil(extract(epoch FROM max(claim_expires_at)-now())),0)::int AS seconds FROM (
+    SELECT claim_expires_at FROM persistence_requests WHERE worktree_id=ANY($1::uuid[]) AND state='running' AND claim_expires_at>now()
+    UNION ALL SELECT claim_expires_at FROM persistence_effects WHERE worktree_id=ANY($1::uuid[]) AND state='running' AND claim_expires_at>now()) claims`, [worktrees]);
+  return row?.seconds ?? 0;
 }
 
 export async function lostOwnerHeld(exec: RawSql, worktrees: readonly string[]): Promise<LostOwnerHeld> {
@@ -89,4 +91,14 @@ export async function detachLostOwner(tx: RawSql, worktrees: readonly string[], 
   await tx.executeRaw('DELETE FROM persistence_source_bindings WHERE worktree_id=ANY($1::uuid[])', [worktrees]);
   await tx.executeRaw('DELETE FROM persistence_host_bindings WHERE worktree_id=ANY($1::uuid[])', [worktrees]);
   await tx.executeRaw("UPDATE persistence_worktrees SET state='retired', owner_epoch=owner_epoch+1, topology_generation=topology_generation+1, manifest=NULL WHERE id=ANY($1::uuid[])", [worktrees]);
+}
+
+export interface ReleasedFolders { held: string[]; roots: string[]; loose: string[]; released_at: string | Date }
+
+/** Each `writer release --lost-owner` that named this computer, newest first: what it held, and `loose`, the sources of it that no computer has a folder for now. */
+export function releasesOf(exec: RawSql, host: string): Promise<ReleasedFolders[]> {
+  return exec.executeRaw<ReleasedFolders>(`SELECT c.outcome->'sources' AS held, COALESCE(c.outcome->'source_roots','[]'::jsonb) AS roots, c.created_at AS released_at,
+      ARRAY(SELECT s.id FROM sources s WHERE c.outcome->'sources' ? s.id AND s.local_path IS NULL AND NOT s.archived
+        AND NOT EXISTS (SELECT 1 FROM persistence_source_bindings b WHERE b.source_id=s.id) ORDER BY s.id) AS loose
+    FROM persistence_topology_changes c WHERE c.operation='writer_release' AND c.state='committed' AND c.outcome->>'lost_owner'=$1 ORDER BY c.created_at DESC`, [host]);
 }

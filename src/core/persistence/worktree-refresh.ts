@@ -53,6 +53,7 @@ import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint
 import { ledgerLocation, readLedger } from '../git/commit-ledger.ts';
 import { adoptSameContent, blockedFiles, FAST_FORWARD, localOnlyAt } from '../git/fast-forward.ts';
 import { upstreamBeforeFetch, upstreamRewrite } from '../git/upstream-history.ts';
+import { upstreamInDatabase } from '../sync-upstream-rewrite.ts';
 import { gitDurabilityPolicy, isOwnGitCheckoutRoot } from './git-durability-policy.ts';
 
 export interface WorktreeRefreshRow {
@@ -538,9 +539,8 @@ async function precheck(engine: BrainEngine, git: Git, sourceId: string, fetchTi
   const upstreamRef = upstream.stdout.trim();
   const remote = (await read(['config', '--get', `branch.${branch}.remote`], 1)).stdout.trim();
   const merge = (await read(['config', '--get', `branch.${branch}.merge`], 1)).stdout.trim();
-  const before = publishDiverged ? await upstreamBeforeFetch(read, (await engine.executeRaw<{ target_head: string }>(
-    `SELECT target_head FROM persistence_worktree_refreshes WHERE worktree_id=$1::uuid AND upstream_ref=$2 AND state='completed' ORDER BY created_at DESC LIMIT 100`,
-    [binding.worktree_id, upstreamRef])).map(r => r.target_head)) : null;
+  const known = publishDiverged ? await upstreamInDatabase(engine, sourceId, `refs/remotes/${upstreamRef}`) : null;
+  const before = known ? await upstreamBeforeFetch(read, [...(known.baseline ? [known.baseline] : []), ...known.taken]) : null;
   if (remote && remote !== '.') {
     const fetched = await timedPhase(run, 'fetch', () => git(['-C', root, '-c', 'core.logAllRefUpdates=true', 'fetch', '--no-tags', '--quiet', remote, merge || branch], fetchTimeoutMs));
     if (fetched.code !== 0) throw refusal('fetch_failed',
@@ -552,7 +552,13 @@ async function precheck(engine: BrainEngine, git: Git, sourceId: string, fetchTi
   const targetHead = await revParse(git, root, '@{upstream}');
   if (!oldHead || !targetHead) throw refusal('refresh_no_upstream', `The checkout HEAD or its upstream ${upstreamRef} does not resolve to a commit.`,
     `git -C ${q(root)} fetch ${remote || 'origin'}, then gbrain sources refresh ${sourceId}`);
-  if (oldHead !== targetHead && !await isAncestor(git, root, oldHead, targetHead)) {
+  let behind = oldHead === targetHead || await isAncestor(git, root, oldHead, targetHead);
+  if (!behind && remote && remote !== '.' && (await read(['rev-parse', '--is-shallow-repository'])).stdout.trim() === 'true') {
+    // In a shallow clone the commits in between may only not be here; a fetch that fails leaves the refusal below.
+    await timedPhase(run, 'fetch', () => git(['-C', root, 'fetch', '--no-tags', '--quiet', '--unshallow', remote, merge || branch], fetchTimeoutMs));
+    behind = await isAncestor(git, root, oldHead, targetHead);
+  }
+  if (!behind) {
     if (!publishDiverged) throw await divergedRefusal(git, root, sourceId, upstreamRef, oldHead, targetHead);
     const optedOut = await publishOptedOut(engine, members);
     if (optedOut.length) throw await divergedRefusal(git, root, sourceId, upstreamRef, oldHead, targetHead,

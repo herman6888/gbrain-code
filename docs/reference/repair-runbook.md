@@ -218,7 +218,7 @@ work behind exits 0, so scripts should also check `results[].complete`.
 | `rows-behind` | `sync_rows_behind_checkpoint` | Explicit-only, preview-bound. Re-imports live pages of a managed source whose row holds an older version of its file than the sync checkpoint (`sources.last_commit`) says was imported, with no hold (#8071), from the file as committed at the checkpoint, through the managed file repair (no file is written). A file whose import is refused, or that is over the sync read bound, is held with that code instead. `--source <id>`, then `--apply --expect <hash>`. See [rows behind the checkpoint](#rows-behind). | Rows with no import record (`excluded:unproven`, joined with `--include-ambiguous`; one whose older version equals its committed file, so the database moved since, never joins: `excluded:database_moved`, nor one whose page and file both moved: `excluded:both_moved`), rows with an uncommitted working-tree edit (`excluded:worktree_differs`), rows whose import would keep page data the file does not carry (`excluded:import_overlay`); rows that moved after the preview (`changed_since_preview`). |
 | `receipt-compaction` | `persistence_capacity` (terminal bytes) | Explicit-only, preview-bound, destructive consent. Compacts terminal write receipts now instead of on the idle maintenance tick (#6696): the intent and error message are dropped, the outcome, error code and detail stay, and the unused reservation returns to the receipt-bytes counters. `--older-than <72h\|30d>` is floored at the configured retention unless `--force`; committed receipts only unless `--include-failures`. No admission, so it runs at a full cap. See [receipt compaction](#receipt-compaction). | `failures_kept`: failed, conflict and cancelled receipts left without `--include-failures`. Receipts of a run whose sync cursor is still open, and the newest sync receipt of each worktree, are never listed. |
 | `aliases` | `dangling_aliases` (orphaned rows) | Explicit-only. Deletes free-text page aliases and slug redirects whose target page has no row at all (a page purged before purge removed its aliases, #6619, or a hard-deleted page), each target rechecked under its page lock; a coordinated maintenance write on a managed brain. A redirect from an old name of a page that still exists is never touched. See [aliases](#aliases). | `soft_deleted_target`: aliases of a soft-deleted page, kept for `gbrain restore` and removed when the page is purged. |
-| `rename-identity` | `rename_identity_downgrades` | Explicit-only, preview-bound, destructive consent. For an inexact Git rename that sync split into a delete plus an add (#6729): carries the old page's identity (id, version history, timeline, links, facts, aliases, attachments) onto the new slug, imports the new file onto it as an edit and retires the provisional page; or, with `--close`, settles the pair and moves nothing. `--slug <new-slug>` (and `--from <old-slug>`) names one pair; `--apply --expect <hash> --yes`. See [rename identity](#rename-identity). | `fact_rows_collide` (a fence row of the old page the new file does not keep with the same claim); `managed_remedy_unavailable` (a carry on a managed source; `--close` is the remedy there); pages changed after the preview (`changed_since_preview`). |
+| `rename-identity` | `rename_identity_downgrades` | Explicit-only, preview-bound, destructive consent. For an inexact Git rename that sync split into a delete plus an add (#6729): carries the old page's identity (id, version history, timeline, links, facts, aliases, attachments) onto the new slug, imports the new file onto it as an edit and retires the provisional page; or, with `--close`, settles the pair and moves nothing. `--slug <new-slug>` (and `--from <old-slug>`) names one pair; `--apply --expect <hash> --yes`. See [rename identity](#rename-identity). | `fact_rows_collide` (a fence row of the old page the new file does not keep with the same claim); `rename_readers_differ` (the new page has other readers); `managed_remedy_unavailable` (a carry on a managed source; `--close` is the remedy there); pages changed after the preview (`changed_since_preview`). |
 | `slug-spelling` | `legacy_slug_spellings` | Explicit-only, preview-bound, destructive consent. Moves pages stored under an older spelling of their name (capitals, or decomposed Unicode) to the normal slug, keeping each page's id, versions, tags, timeline, links, facts and attachments; the old spelling keeps resolving through an alias. `--source <id>` previews, `--apply --expect <hash> --yes` moves. See [slug spelling](#slug-spelling). | `slug_spelling_collision` (a page already holds the normal slug); `rename_file_first` (the page's file is not at the normal path); `managed_remedy_unavailable` (managed brain: a person is needed); `writer_coordinator_required` (row-level security applies to any table of the brain for the role; nothing is written); `slug_spelling_encoding` (the database encoding is not UTF8); pages changed after the preview (`changed_since_preview`). |
 | `overwritten-edits` | `sync_overwritten_db_edits` | Explicit-only, preview-bound. Restores database edits that an incremental managed sync replaced with a committed file edit and no `file_drift` hold (#6712, fixed by #6887). It restores only what the records prove: a database-only revision (its receipt published no file) archived by a managed-sync import that wrote different content, with no later revision holding the edit again. The preview diffs the live page against the edit; `--apply --expect <hash>` reverts each page to that version through a revision-bound, database-only `revert_version` and holds the committed file `file_drift` when it differs. See [overwritten edits](#overwritten-edits). | `unknown_*` findings (no persistence outcome on the writer's receipt, the import's content no longer readable, a segmented version), listed but not restored; pages that moved after the preview (`changed_since_preview`). |
 | `provenance` | `provenance_stamp_drift` | Explicit-only, preview-bound, destructive. Restores provenance stamps and lowering markers that remote writes removed before #7892, and stamps the stored tier as the marker on classified pages whose file would re-read higher (#7918). Only lowers; a lowered page files a `lower_page` proposal. See [provenance](#provenance). | The owner's own edits (`local`), pages a later local write also changed (`needs_review`), pages whose file sync holds (`held`), unattributed writes without `--include-ambiguous`; pages that moved after the preview (`preview_changed`). |
@@ -227,6 +227,7 @@ work behind exits 0, so scripts should also check `results[].complete`.
 | `segmented-mirror` | none (doctor does not read segmented files; run the preview once if the brain ran a version before v0.60.299.0) | Explicit-only, preview-bound, destructive consent. Rewrites the canonical file of a page stored in segments that an older binary's withdrawal mirror passed by (`page_body_segmented`), so the file still holds a row `forget`, `forget_fact` or `purge_fact` removed from the database. The file becomes the page's canonical render (`gbrain export`'s bytes), written by the withdrawal mirror and committed by its Git effect. See [segmented mirror](#segmented-mirror). | `file_database_drift`: the file also differs from the database for another reason; it is listed held and never rewritten. `not_owner_host`: the preview ran off the source's owner host and read none of its files. |
 | `segmented-tiling` | `segmented_tiling` | Explicit-only, preview-bound, trusted local CLI on the owner host. Republishes, from the file Git holds at HEAD, each live page stored in segments whose live generation's rows do not cover its body (every read of it refuses `page_body_rows_unreadable` and a managed sync holds its file). `--source <id>` (`--slug <slug>` narrows), then `--apply --expect <hash>`. See [segmented tiling](#segmented-tiling). | Pages with no file, a file HEAD does not hold or one over `pages.max_bytes`, a file another sync hold withholds or one the next sync's import screen would hold (listed `held`); pages that changed after the preview (`changed_since_preview`). A source with no Git checkout, a repo-less brain included, refuses (`not_a_git_repo`) once it holds a damaged page; with none the preview lists nothing. |
 | `secret-spans` | none (the operator names the pages) | Explicit-only, preview-bound, trusted local CLI. Replaces the credentials the secret scanner finds in the database copies of the named pages with `<REDACTED:rule>` markers and changes nothing else: title, frontmatter values (never keys), the body (inline or segmented), timeline, fact, take and link rows, raw data; chunks holding a value are rebuilt. Database only: no file write, no Git commit, and a sync hold stays. `--source <id> --slug <slug>... [--rules <list>]`, then `--apply --expect <hash>`. See [secret spans](#secret-spans). | `clean` (no match), `refused` (`page_not_found`, `page_kind_unsupported`, `page_too_large`, `proof_failed`, `fact_value_unsupported`, `timeline_rows_collide`); pages that moved after the preview (`preview_changed`, `changed_since_preview`). |
+| `long-numbers` | none (run the preview once if the brain ran a version before v0.60.896.0) | Explicit-only, preview-bound, trusted local CLI. Puts back the last digits of long numbers in frontmatter (post, tweet and chat IDs) that older versions rounded, only where the page's file, an older version of the page, or its name, address or text still holds the whole number. `[--source <id>] [--class other-page\|restore]`, then `--apply --expect <hash>`. See [long numbers](#long-numbers). | `nothing_found`, `places_disagree`, `too_short`, `right_as_its_name`, `other_page`: listed, never changed. `uncommitted_edits`, `file_says_otherwise`, `file_unreadable`, `files_elsewhere`, `files_read_only`: the file needs a person or another host first. `changed_since_preview`: preview again. |
 
 Timeline rows that an earlier version of a page produced and its current text
 no longer has are removals, not history, so `timeline` neither counts nor
@@ -1160,14 +1161,27 @@ process dies mid-publication, the owner's recovery pass restores the prior
 bytes or finishes the write. When the file matches neither the recorded prior
 nor the published bytes (usually a hand edit made while the write was
 publishing), recovery refuses to overwrite it: the request stays `recovering`
-with `unexpected_file_bytes`, no write on that worktree is claimed, and the
-resident writer re-checks it every 30 seconds without progress. A sync queued
-behind it stops at once with
+with `unexpected_file_bytes` and no write on that worktree is claimed. A sync
+queued behind it stops at once with
 [`drain_stalled`, `cause: head_blocked`](../guides/write-refusals.md#head-blocked),
 naming the file and this command. Do not delete the file to unblock it.
 
-`gbrain repair stuck-recovery` is the sanctioned exit. Run it on the host that
-owns the source.
+A write of one page settles without anyone. The writer re-checks it every 30
+seconds and gives it back: at once when Git's HEAD holds the file exactly as it
+is on disk (or its deletion), otherwise when the file has not changed for two
+minutes. Giving back is the `--keep disk` choice below: the file stays as it
+is, both versions and the write's own text go to the backup directory, and the
+request ends `conflict` with `source_changed`. The next sync imports a
+committed file. Put the file back as it was within those two minutes and the
+write is finished instead. On a brain with managed writing off, `gbrain sync` does
+this, and waits the two minutes after a commit too. A staging file beside the page that a crash cut
+short is removed after the same two minutes, and the write runs again.
+
+`gbrain repair stuck-recovery` is the exit for everything else (a write of
+several pages, a shared-skill bundle, a withdrawal mirror), and for choosing
+`--keep prior` sooner. Doctor's `persistence_write_stall` names a write that is
+unfinished for more than five minutes. Run the command on the host that owns
+the source.
 
 ```bash
 gbrain repair stuck-recovery --source notes                    # preview: each blocked file, its diff, the choices
@@ -1218,7 +1232,7 @@ prior` refuses with
 `--keep disk` keeps a damaged copy in the backup directory (`0.prior-stage`)
 and removes it from the checkout.
 
-The choice is the user's: there is no default `--keep`, the kind never runs
+The choice in this command is the user's: there is no default `--keep`, the kind never runs
 from `--all`, `gbrain doctor --remediate` or a remediation step, and a
 non-interactive apply without `--yes` exits 3 with the consent payload and
 changes nothing. The backups never authorize an apply by themselves.
@@ -2103,6 +2117,14 @@ with the new row's fence fields. Anything else refuses
 [`fact_rows_collide`](../guides/error-codes.md#fact_rows_collide) before writing, naming
 the rows: give each old claim its own row in the new file, commit, sync and
 preview again, or take another route.
+
+After a carry, whoever may read the new page reads what the old page held. So a
+carry onto a page with other readers refuses
+[`rename_readers_differ`](../guides/error-codes.md#rename_readers_differ), and the
+sync report, `sync status` and doctor don't offer it. An old page that everyone
+could read can be carried onto any page, unless the brain has a labelled-only
+member. To join two such pages, give the new page the readers the old one had,
+sync and preview again. Otherwise restore the old page as its own page.
 
 A carry runs on classic sources only. On a managed source page tables change
 only through coordinated publications, so carrying is unavailable there
@@ -5488,10 +5510,67 @@ runs through the host and lists only world beliefs on pages visible now
 
 Each heading below is the `docs` anchor a refusal carries.
 
+<a id="long-numbers"></a>
+### Long numbers that lost their last digits
+
+Older versions read a long number in a page's frontmatter, such as
+`tweet_id: 1871234567890123456`, as an ordinary JavaScript number. Those hold
+about 16 digits, so the page kept `1871234567890123500`. Newer versions keep
+every digit, but they can't bring back one that is already gone. This repair
+does, where the whole number still exists:
+
+```bash
+gbrain repair long-numbers [--source <id>]                         # preview: nothing changes
+gbrain repair long-numbers [--source <id>] --apply --expect <hash>  # exactly that preview
+```
+
+**It never guesses.** A number is put back only if it rounds to exactly the
+stored one and every place that holds such a number names the same one. The
+places are the same field of the page's file, the same field in an older commit
+of that file or an older kept version of the page, and the page's own name,
+address and text. Another field that is itself an ID doesn't count, and a place
+in a list counts only if the older list was the same. Everything else stays as it is and is listed:
+
+| Outcome | What it means |
+|---|---|
+| `put_back` | The whole number was found; `--apply` writes it. |
+| `other_page` | Only another page of the same source holds a matching number. Look at those with `--class other-page`, which has its own preview and hash. |
+| `places_disagree` | Two places name two different numbers. |
+| `right_as_its_name` | The page's name has the same digits, so the stored number is probably right. |
+| `too_short` | The page's file has the rounded number too, and the number is so short that a neighbor of it, such as the one before in a series, would look the same. |
+| `nothing_found` | No place holds the whole number. The service it came from, or an original export, may. |
+| `uncommitted_edits` | Someone changed the file and didn't commit it. Commit it and preview again. |
+| `file_says_otherwise` | The file holds a different number, or writes it in a way this repair won't edit. |
+| `files_elsewhere`, `files_read_only`, `file_unreadable` | The file can't be corrected from this computer. |
+
+The preview prints the counts for each source and field, and the path of a list
+with every number, what it becomes and where it was found.
+
+**What a run changes.** Only the digits: in the file first, then in the database.
+GBrain commits the files it manages, up to 1,000 pages in one commit; in a folder
+that you commit yourself, the edits wait for your commit. A read-only mirror's
+files are never written. Pages keep their date, author, privacy, links and
+embeddings, nothing is sent to a model, and no page is read again afterwards.
+Other saves go on between the batches. A page saved after the preview is skipped
+(`changed_since_preview`).
+
+**Stopping.** A run can be stopped at any time. The same `--apply` command goes
+on where it was. A new preview works too.
+
+**Undoing.** Every applied number is in a ledger,
+`~/.gbrain/repair/long-numbers/<brain>.jsonl`, with the digits before and after.
+This takes everything in it back, except numbers that changed since:
+
+```bash
+gbrain repair long-numbers --class restore                         # preview
+gbrain repair long-numbers --class restore --apply --expect <hash>
+```
+
+
 ### Explicit-only repair kinds
 
 `google-file-modes`, `stale-atoms`, `extractor-facts`, `unwithdrawn-facts`, `captured-facts`, `agent-session-facts`,
-`loop-facts`, `ontology-facts`, `file-drift`, `missing-tables`, `segmented-mirror` and `secret-spans` run only when named: `gbrain repair <kind>` previews, and
+`loop-facts`, `ontology-facts`, `file-drift`, `missing-tables`, `segmented-mirror`, `long-numbers` and `secret-spans` run only when named: `gbrain repair <kind>` previews, and
 `gbrain repair <kind> --apply` applies (every kind but `google-file-modes`
 also needs `--expect <hash>`, so it applies exactly the previewed set; `google-file-modes` re-checks each file's owner,
 type and mode at apply time). They are excluded everywhere else:

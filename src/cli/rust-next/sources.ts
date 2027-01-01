@@ -8,7 +8,8 @@ import type { GBrainConfig } from '../../core/config.ts';
 import { gitChildEnv } from '../../core/git-env.ts';
 import { cloneRepo, parseRemoteUrl } from '../../core/git-remote.ts';
 import { opError } from '../../core/ops/contract.ts';
-import { googleSettings, notAddedYet } from '../../core/rust-next/google-settings.ts';
+import { parseGoogleSourceConfig } from '../../core/google/source-config.ts';
+import { configThere, googleSettings, lacksHere, notAddedYet, refusedHere } from '../../core/rust-next/google-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { isValidSourceId } from '../../core/source-id.ts';
 import { resolveSourceIdEngineFree } from '../../core/source-resolver.ts';
@@ -259,6 +260,17 @@ const SAME_ANYWAY = {
   has: ['--no-hard-deadline', '--yes', '--foreground', '--no-delegate', '--no-lanes', '--serial', '--no-bulk', '--no-schema-pack', '--no-extract', '--retry-failed', '--reset-checkpoint', '--acknowledge-managed', '--break-lock', '--force-break-lock'],
 };
 
+/** `notAddedYet`, and for a source that `gbrain sources add` refuses, why it does and what else its owner can do. */
+export async function notAddedHere(gbrain: GBrainConfig, config: RustNextConfig, sources: Array<{ id: string; archived: boolean }>): Promise<Array<{ id: string; says: string }>> {
+  const all = notAddedYet(gbrain, config.dir, sources);
+  for (const one of all) {
+    // silent-read-ok: this only words a reminder, which never makes a sync or the doctor fail. An engine that doesn't answer is reported by those.
+    const lacks = await ask(config, { op: 'filled', source: one.id, of: [] }).then(({ filled }) => lacksHere(parseGoogleSourceConfig(configThere((filled as { was: { config?: unknown } | null }).was?.config), '')), () => '');
+    if (lacks) one.says = refusedHere(one.id, lacks);
+  }
+  return all;
+}
+
 export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Promise<void> {
   if (needsHelp(args)) { process.stdout.write(SYNC_HELP); return; }
   onlyTheHost();
@@ -290,16 +302,22 @@ export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Pro
     };
   });
   if (json) await writeJsonDocument(JSON.stringify({ schema_version: 1, sources: out, ok_count: out.length - failed, error_count: failed, skipped_count: 0 }));
+  // First, and each with its source: the timer keeps how it begins, and `gbrain doctor` shows that.
+  const wrong = out.flatMap(s => [
+    ...(s.error ? [`failed: ${s.error}`] : []), ...(s.not_pulled_because ? [`nothing taken in from its remote: ${s.not_pulled_because}`] : []),
+    ...Object.entries(s.google?.errors ?? {}).map(([what, why]) => `${what} failed: ${why}`),
+  ].map(why => `${s.name}: ${why}`));
+  for (const why of wrong) note(why);
   for (const s of out) {
     const line = json ? note : say;
-    if (s.error) { note(`${s.name}: failed: ${s.error}`); continue; }
+    if (s.error) continue;
     line(`${s.name}: ${s.sync_status === 'up_to_date' ? 'nothing new' : `${s.added} added, ${s.modified} changed, ${s.deleted} deleted`}`);
-    if (s.google) for (const text of googleLines(s.google)) line(`  ${text}`);
-    if (s.not_pulled_because) note(`  nothing taken in from its remote: ${s.not_pulled_because}`);
+    if (s.google) for (const text of googleLines({ ...s.google, errors: {} })) line(`  ${text}`);
     for (const why of troubles({ ...s, not_pushed_because: s.not_pushed_because === s.not_pulled_because ? null : s.not_pushed_because })) note(`  ${why}`);
     if (s.uncommitted_pages) note(`  not committed, so not read: ${plural(s.uncommitted_pages, 'page')}`);
   }
-  for (const { id, says } of notAddedYet(gbrain, config.dir, places)) note(`${id}: ${says}`);
+  for (const { id, says } of await notAddedHere(gbrain, config, places)) note(`${id}: ${says}`);
   if (out.length === 0) note('No source to take in. Add one: gbrain sources add <id> --path <folder>.');
-  if (failed > 0) setCliExitVerdict(1);
+  // A remote that can't be read counts too, as on the other engines: what is new there isn't here.
+  if (wrong.length > 0) setCliExitVerdict(1);
 }

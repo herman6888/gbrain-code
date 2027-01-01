@@ -363,10 +363,12 @@ Three OpenClaw limits to know:
   found through its file on disk.
 - On 2026.10.9 a session created by an operator has no `chatType`, so the archive treats it as unverified and
   keeps it to the owner.
-- `sessions.reset` keeps the same session id and the Gateway then returns only the messages after the reset. The
-  archive merges the `.jsonl.reset.<stamp>` file of the same session with the Gateway's history, each message once,
-  so the earlier messages stay. When neither holds a message the day page already has, the
-  [rule below](#when-a-tool-shortens-its-chat-file) applies.
+- `/new` and `/reset` keep the same session id, and `chat.history` then starts at the reset. For a reset of the last
+  days (in a backfill, for every session with one) gbrain asks the Gateway for the messages before it too, among the
+  newest 1,000 messages of the session, and saves them in front of the later ones, each message once. A conversation
+  whose first message the Gateway doesn't return is left out, and the run and doctor count its session as read only in
+  part. The `.jsonl.reset.<stamp>` file of the same session is merged in as well. When none of them holds a message the
+  day page already has, the [rule below](#when-a-tool-shortens-its-chat-file) applies.
 
 ## When you delete a day
 
@@ -414,6 +416,10 @@ prints `kept: N saved turn(s) that the chat files no longer hold`.
 - A login that looks like an email address stays redacted in later messages too, on any day of the chat, also when the
   message that named it is gone from the file. For this, gbrain records its length and a slow, salted hash of it. Every
   other address stays readable.
+- gbrain decides this once, when it saves a message. From then on only that record tells whether an address in the chat is
+  redacted, whatever the chat file loses later. A chat that an earlier version saved gets such a record the next time
+  gbrain saves it, if its file still has everything that was saved. The points below are for the chats that had been
+  shortened by then.
 - A page that an older gbrain version saved has no such record. If the chat was shortened before the upgrade, gbrain
   recognizes a redacted message by the words around the secret and by its minute. In a Grok chat that is not always
   possible for a password that is short or has no digit, so an import can put that password on the page. A single

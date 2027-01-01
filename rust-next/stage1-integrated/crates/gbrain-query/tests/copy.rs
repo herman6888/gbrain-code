@@ -1,6 +1,7 @@
 //! A brain from another database: copied by the program, stopped in the middle, and compared row by row.
 
 use gbrain_query::brain::Brain;
+use gbrain_query::copy::{change_on, copy_to};
 use gbrain_query::links;
 use gbrain_query::records::Records;
 use gbrain_records::access::Caller;
@@ -367,6 +368,103 @@ fn a_git_that_is_too_old_is_told_before_anything_is_copied() {
         "{said}"
     );
     assert!(!dir.0.exists());
+}
+
+#[test]
+fn a_copy_started_in_a_folder_whose_repository_is_gone_is_made() {
+    let from = folder("no-repository");
+    std::fs::create_dir_all(&from.0).unwrap();
+    std::fs::write(from.0.join(".git"), "gitdir: /gone/.git/worktrees/notes\n").unwrap();
+    let lines: String = brain().iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(from.0.join("lines"), lines).unwrap();
+    let dir = folder("from-no-repository");
+    let out = Command::new(PROGRAM)
+        .arg("copy")
+        .arg(&dir.0)
+        .current_dir(&from.0)
+        .stdin(std::fs::File::open(from.0.join("lines")).unwrap())
+        .output()
+        .unwrap();
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{why}");
+    assert_eq!(differ(&compared(&dir.0, &brain())), (0, 0));
+}
+
+const FULL: u64 = 200 << 20;
+type Round = fn(
+    gbrain_query::copy::Free<'_>,
+    &Path,
+    std::io::Cursor<String>,
+    &mut Vec<u8>,
+) -> gbrain_records::store::Result<()>;
+/// What it answers on a disk that has room when it's asked the first `times`, and hardly any afterwards, and how often it asked.
+fn on_a_disk_that_fills(
+    round: Round,
+    times: u32,
+    dir: &Path,
+    lines: &[Value],
+) -> (Result<String, String>, u32) {
+    let asked = std::cell::Cell::new(0);
+    let free = |_: &Path| {
+        asked.set(asked.get() + 1);
+        Ok(Some(if asked.get() > times { FULL } else { 1 << 40 }))
+    };
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let mut said = Vec::new();
+    let done = round(&free, dir, std::io::Cursor::new(text), &mut said);
+    let said = String::from_utf8(said).unwrap();
+    (
+        done.map(|()| said.clone())
+            .map_err(|e| format!("{said}{e}")),
+        asked.get(),
+    )
+}
+
+#[test]
+fn a_copy_stops_before_its_disk_is_full_wherever_it_is_and_goes_on_later() {
+    let lines = brain();
+    let whole = folder("room");
+    let (done, asks) = on_a_disk_that_fills(copy_to, u32::MAX, &whole.0, &lines);
+    assert!(done.unwrap().ends_with("{\"whole\":true}\n"));
+    // Before its rows, before its files and while they are written.
+    assert!(asks >= 3, "{asks}");
+    for times in 0..asks {
+        let dir = folder(&format!("room-{times}"));
+        let why = on_a_disk_that_fills(copy_to, times, &dir.0, &lines).0;
+        let why = why.unwrap_err();
+        assert!(
+            why.contains("disk_full: ") && why.contains("has 200 MB left"),
+            "{why}"
+        );
+        assert!(!why.contains("whole"), "{why}");
+        assert!(
+            run("compare", &dir.0, &lines)
+                .1
+                .contains("copy_not_finished")
+        );
+
+        let (said, why, _) = run("copy", &dir.0, &lines[..1]);
+        assert!(why.contains("copy_cut_short"), "{why}");
+        let after = said[0]["after"].as_u64().unwrap();
+        assert_eq!(after, if times == 0 { 0 } else { 13 });
+        let id = |l: &Value| l["page"]["id"].as_u64().or(l["fact"]["id"].as_u64());
+        let rest = lines.iter().filter(|l| id(l).is_none_or(|id| id > after));
+        let (said, why, ok) = run("copy", &dir.0, &rest.cloned().collect::<Vec<_>>());
+        assert!(ok, "{why}");
+        assert_eq!(said.last().unwrap(), &json!({ "whole": true }));
+        let same = compared(&dir.0, &lines);
+        assert_eq!(differ(&same), (0, 0), "{same}");
+    }
+}
+
+#[test]
+fn a_disk_says_how_much_is_free_or_nothing() {
+    let free = |at: &str| gbrain_git::free(Path::new(at)).unwrap();
+    assert!(free("/").is_some());
+    // One that counts no blocks isn't full.
+    if cfg!(target_os = "linux") {
+        assert_eq!(free("/proc"), None);
+    }
 }
 
 #[test]
@@ -1320,35 +1418,134 @@ fn a_copy_of_an_older_release_says_that_it_needs_a_new_one() {
     }
 }
 
-/// Such a file has what the repositories don't, and a copy has rows that neither would bring back.
+/// The older kind of backup has what the repositories don't, and a copy has rows that neither would bring back.
 #[test]
 fn a_copy_makes_no_backup_that_would_leave_something_out() {
     let dir = copied("backup");
     let to = dir.0.join("backup-file");
-    let said = Command::new(PROGRAM)
-        .args([
-            "backup",
-            dir.0.to_str().unwrap(),
-            "--to",
-            to.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    let all = format!(
-        "{}{}",
-        String::from_utf8_lossy(&said.stdout),
-        String::from_utf8_lossy(&said.stderr)
-    );
-    assert!(
-        !said.status.success() && all.contains("back up the whole folder"),
-        "{all}"
-    );
+    let why = Brain::open(&dir.0).unwrap().back_up(&to).unwrap_err().to_string();
+    assert!(why.contains("back up the whole folder"), "{why}");
     assert!(!to.exists());
+}
+
+/// Rows that only came with the copy, private ones among them, pages with their numbers, embeddings and what was saved since.
+#[test]
+fn a_backup_of_a_copy_brings_everything_back() {
+    let (dir, to) = (copied("whole"), folder("whole-backups"));
+    let new = folder("whole-new");
+    let said = |args: &[&str]| {
+        let out = Command::new(PROGRAM).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let [old, to, new] = [&dir, &to, &new].map(|f| f.0.to_str().unwrap());
+    let done = said(&["backup", old, "--to", to]);
+    assert!(done["repositories_not_in_it"].is_null(), "{done}");
+    // Nothing is left of it.
+    std::fs::remove_dir_all(old).unwrap();
+    let back = said(&["restore", new, "--from", to]);
+    assert_eq!(back["embeddings_missing"]["model_4"]["passages"], 0, "{back}");
+    let is = compared(Path::new(new), &brain());
+    assert_eq!(differ(&is), (0, 0), "{is}");
+    let status = &back["status"]["sources"];
+    assert!(status["s"]["trouble"].is_null() && status["hers"]["trouble"].is_null(), "{back}");
+    // The same in its place, with the repositories in its folder as they are now.
+    let again = said(&["restore", new, "--from", to, "--replace"]);
+    assert_eq!(again["repositories"][0]["is"], "as_it_was", "{again}");
+    let is = compared(Path::new(new), &brain());
+    assert_eq!(differ(&is), (0, 0), "{is}");
+    std::fs::remove_dir_all(again["was_there"].as_str().unwrap()).unwrap();
+    // It's a copy still, that can be moved back.
+    let (_, why, ok) = run("back", Path::new(new), &[]);
+    assert!(ok || !why.contains("not_a_copy"), "{why}");
 }
 
 const TABLE: &str = "\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | She plays the tuba | fact | 1.0 | world | medium | 2024-01-02 |  | chat |  |\n<!--- gbrain:facts:end -->\n";
 const MOVED: &str = "people/zoe-example";
 const COMPANY: &str = "companies/widget-co";
+
+/// The row of a copied fact doesn't say that it was forgotten if it was closed before.
+#[test]
+fn a_closed_fact_of_a_copy_that_was_forgotten_since_a_backup_stays_so() {
+    let (dir, to) = (folder("closed"), folder("closed-backups"));
+    let said = |args: &[&str]| {
+        let out = Command::new(PROGRAM).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let end = "<!--- gbrain:facts:end -->";
+    let text = format!("The plan.\n\n{HEAD}| 1 | ~~The deal is off~~ | fact | 1.0 | world | medium |  | 2026-01-05 | chat | superseded by #2 |\n{}{end}", row(2, "The deal is on", "world"));
+    let mut off = on_plan(12, 1, "The deal is off", "world");
+    off["fact"]["fact"].as_object_mut().unwrap().extend(json!({ "valid_until": "2026-01-05", "expired_at": "2026-01-05", "superseded_by": 13 }).as_object().unwrap().clone());
+    let mut all = with_tables(&text, &text, vec![off, on_plan(13, 2, "The deal is on", "world")], json!({}));
+    let at = all.iter().position(|l| l["page"].is_object()).unwrap();
+    let mut one = page(3, "notes/plan", true, &text);
+    one["page"]["file"] = file("notes/plan", true, &text, "").into();
+    all[at] = one;
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let [old, to] = [&dir, &to].map(|f| f.0.to_str().unwrap());
+    said(&["backup", old, "--to", to]);
+    let b = Brain::open(&dir.0).unwrap();
+    let a = said_by(&b, "alice", "forget", json!({ "id": id_now(&b, 12), "request_id": "forget" }));
+    assert_eq!(a["answer"]["expired"], true, "{a}");
+    drop(b);
+    let back = said(&["restore", old, "--from", to, "--replace"]);
+    let was = PathBuf::from(back["was_there"].as_str().unwrap());
+    let b = Brain::open(&dir.0).unwrap();
+    let a = said_by(&b, "alice", "remember", json!({ "fact": "The deal is off", "entity": "notes/plan", "provenance": "chat", "visibility": "private", "request_id": "r" }));
+    assert!(a["refused"]["message"].as_str().is_some_and(|m| m.contains("fact_withdrawn")), "{a} {back}");
+    drop(b);
+    std::fs::remove_dir_all(was).unwrap();
+    assert_eq!((&back["forgotten_since"]["facts"], &back["forgotten_since"]["facts_about"]), (&json!(1), &json!(["s/notes/plan"])), "{back}");
+    // What was forgotten before the backup isn't forgotten once more.
+    said(&["backup", old, "--to", to]);
+    let back = said(&["restore", old, "--from", to, "--replace"]);
+    std::fs::remove_dir_all(back["was_there"].as_str().unwrap()).unwrap();
+    assert_eq!((&back["forgotten_since"]["facts"], &back["forgotten_since"]["perhaps_forgotten"]), (&json!(0), &json!([])), "{back}");
+}
+
+/// While its page was private, a fact was forgotten that is open again with the page. The withdrawal was for those who could read it then.
+#[test]
+fn a_closed_fact_of_a_copy_that_was_forgotten_while_its_page_was_private_stays_so() {
+    let (dir, to) = (folder("shut"), folder("shut-backups"));
+    let said = |args: &[&str]| {
+        let out = Command::new(PROGRAM).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let text = format!("The plan.\n\n{HEAD}| 1 | ~~The deal is off~~ | fact | 1.0 | world | medium |  | 2026-01-05 | chat | superseded by #2 |\n{}<!--- gbrain:facts:end -->", row(2, "The deal is on", "world"));
+    let mut off = on_plan(12, 1, "The deal is off", "world");
+    off["fact"]["fact"].as_object_mut().unwrap().extend(json!({ "valid_until": "2026-01-05", "expired_at": "2026-01-05", "superseded_by": 13 }).as_object().unwrap().clone());
+    let all = with_tables(&text, &text, vec![off, on_plan(13, 2, "The deal is on", "world")], json!({}));
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let [old, to] = [&dir, &to].map(|f| f.0.to_str().unwrap());
+    said(&["backup", old, "--to", to]);
+    let row = |b: &Brain| {
+        let page = said_by(b, "alice", "get_page", json!({ "slug": "notes/plan", "include_content": true }));
+        let text = page["answer"]["content"].as_str().unwrap_or_else(|| panic!("{page}"));
+        text.lines().find(|l| l.starts_with("| 1 |")).unwrap().to_owned()
+    };
+    let b = Brain::open(&dir.0).unwrap();
+    assert!(!row(&b).contains("forgotten:"), "{}", row(&b));
+    // Git gets nothing of it before the brain is restored.
+    let lock = dir.0.join("files/s/.git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    changes(&b, |t| t.replacen("rating: 7\n", "rating: 7\nvisibility: private\n", 1));
+    let a = said_by(&b, "alice", "forget", json!({ "id": id_now(&b, 12), "request_id": "forget" }));
+    assert_eq!(a["answer"]["expired"], true, "{a}");
+    changes(&b, |t| t.replacen("visibility: private\n", "visibility: world\n", 1));
+    let was = row(&b);
+    assert!(was.contains("forgotten:"), "{was}");
+    drop(b);
+    std::fs::remove_file(lock).unwrap();
+    let back = said(&["restore", old, "--from", to, "--replace"]);
+    std::fs::remove_dir_all(back["was_there"].as_str().unwrap()).unwrap();
+    let b = Brain::open(&dir.0).unwrap();
+    assert!(row(&b).contains("forgotten:"), "{} {back}", row(&b));
+    assert_eq!((&back["forgotten_since"]["facts"], &back["forgotten_since"]["private"]), (&json!(1), &json!([])), "{back}");
+}
 
 /// Two open sources, one that is Alice's alone and one for the brain's owner only, who is Alice too. A page in `from` with something of each kind in its file and beside it.
 fn brain_with(from: &str) -> Vec<Value> {
@@ -2696,13 +2893,13 @@ fn a_page_of_a_copy_that_was_deleted_and_restored_has_all_that_came_with_it() {
     assert!(ok, "{why}");
     assert_eq!(
         said[1],
-        json!({ "pages": [[8, "s", COMPANY, false, false]], "next": 8 })
+        json!({ "pages": [[8, "s", COMPANY, false, false, null]], "next": 8 })
     );
     let others = json!([
-        [9, "s", "notes/other", false, false],
-        [10, "t", "notes/other", false, false],
-        [11, "ours", "notes/other", false, false],
-        [16, "s", MOVED, false, false]
+        [9, "s", "notes/other", false, false, null],
+        [10, "t", "notes/other", false, false, null],
+        [11, "ours", "notes/other", false, false, null],
+        [16, "s", MOVED, false, false, null]
     ]);
     assert_eq!(said[2], json!({ "pages": others, "next": null }));
     assert_eq!(said[3], json!({ "private_facts": [13], "next": null }));
@@ -2844,6 +3041,23 @@ fn a_copy_is_brought_up_to_date_as_often_as_somebody_asks() {
     second[i] = json!({ "purged": { "source": "s", "content_hash": "def" } });
 
     let changes = what_changed(&first, &second, &[]);
+    // Without room it isn't begun, so the copy stays as it was.
+    let why = on_a_disk_that_fills(change_on, 0, &dir.0, &changes).0;
+    assert!(why.unwrap_err().starts_with("disk_full: "));
+    assert_eq!(differ(&compared(&dir.0, &first)), (0, 0));
+    for times in 1..4 {
+        let why = on_a_disk_that_fills(change_on, times, &dir.0, &changes).0;
+        let why = why.unwrap_err();
+        assert!(
+            why.contains("disk_full: ") && !why.contains("whole"),
+            "{why}"
+        );
+        assert!(
+            run("compare", &dir.0, &second)
+                .1
+                .contains("copy_not_finished")
+        );
+    }
     // Stopped after its first pages, it's no brain, and nothing but the changes goes on with it.
     assert!(!run("change", &dir.0, &changes[..8]).2);
     assert!(Brain::open(&dir.0).is_err());
